@@ -53,9 +53,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
   ) : super(AuthState());
 
   Future<bool> connectToServer(String serverUrl) async {
+    final normalizedUrl = ApiClient.normalizeServerUrl(serverUrl);
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final serverInfo = await _apiClient.testConnection(serverUrl);
+      final serverInfo = await _apiClient.testConnection(normalizedUrl);
       state = state.copyWith(
         isLoading: false,
         serverInfo: serverInfo,
@@ -69,25 +70,27 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<bool> login(String serverUrl, String username, String password, {bool remember = true}) async {
+    final normalizedUrl = ApiClient.normalizeServerUrl(serverUrl);
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final result = await _apiClient.login(serverUrl, username, password);
+      final result = await _apiClient.login(normalizedUrl, username, password);
+      ApiClient.setActiveSession(serverUrl: normalizedUrl, token: result.token);
 
       await _secureStorage.saveToken(result.token);
       await _storageService.saveAuthData(
-        serverUrl: serverUrl,
+        serverUrl: normalizedUrl,
         userId: result.user.id,
         userName: result.user.name,
       );
 
       if (remember) {
         final existing = _savedServers.state.where(
-          (s) => s.serverUrl == serverUrl && s.username == username,
+          (s) => ApiClient.normalizeServerUrl(s.serverUrl) == normalizedUrl && s.username == username,
         );
         if (existing.isEmpty) {
           final server = SavedServer(
-            id: '${serverUrl}_$username',
-            serverUrl: serverUrl,
+            id: '${normalizedUrl}_$username',
+            serverUrl: normalizedUrl,
             username: username,
             serverName: result.server.serverName,
             userId: result.user.id,
@@ -142,8 +145,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     final userName = await _storageService.getUserName() ?? '';
 
     try {
+      final normalizedUrl = ApiClient.normalizeServerUrl(serverUrl);
+      ApiClient.setActiveSession(serverUrl: normalizedUrl, token: token);
       final profile = await _apiClient.getUserProfile(
-        serverUrl: serverUrl,
+        serverUrl: normalizedUrl,
         token: token,
         userId: userId,
       );
@@ -169,6 +174,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> logout() async {
+    ApiClient.clearActiveSession();
     await _secureStorage.deleteToken();
     await _storageService.clearAuthData();
     state = AuthState();

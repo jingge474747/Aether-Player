@@ -334,6 +334,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       _syncTracks();
     }));
 
+    // 底层引擎错误通知：解封装/网络/解码失败时弹出居中错误卡片供重试或切画质
+    _subscriptions.add(_engine.errorStream.listen((err) {
+      if (!mounted) return;
+      state = state.copyWith(error: err);
+    }));
+
     // 定时同步轨道信息（引擎内部更新后刷新到 UI）
     _syncTracks();
   }
@@ -438,15 +444,22 @@ class PlayerController extends StateNotifier<PlayerUiState> {
             .where((s) => s.isSubtitle && s.deliveryUrl.isNotEmpty)
             .toList();
         final decision = PlaybackStrategy.auto(mediaSource);
-        streamUrl = decision.streamUrl;
+        streamUrl = ApiClient.resolveEmbyUrl(
+          serverUrl,
+          decision.streamUrl,
+          token: token,
+        );
         playMode = decision.mode;
         playModeReason = decision.reason;
       } catch (_) {
-        // Strategy 失败时，回退到原有的直连播放逻辑
+        // Strategy 失败时，回退到直连 MKV 静态流逻辑
+        final fallbackContainer = _currentMediaSource?.container ?? 'mkv';
         streamUrl = await _api.getVideoStreamUrl(
           serverUrl: serverUrl,
           token: token,
           itemId: itemId,
+          container: fallbackContainer.isNotEmpty ? fallbackContainer : 'mkv',
+          mediaSourceId: mediaSourceId,
         );
         playMode = PlayMode.directPlay;
         playModeReason = 'Fallback: direct play';
@@ -466,14 +479,23 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       await _engine.open(
         streamUrl,
         headers: {
-          'Authorization': 'MediaBrowser Token="$token"',
+          'X-Emby-Authorization': ApiClient.buildAuthHeader(token: token),
           'X-Emby-Token': token,
         },
       );
 
-      // ── 第 4 步：Seek 到起始位置 ──
+      // ── 第 4 步：Seek 到起始位置（等待 MKV 流就绪，避免刚 open 时 seek 被忽略） ──
       if (startAtMs > 0) {
-        await _engine.seek(Duration(milliseconds: startAtMs));
+        try {
+          await _engine.durationStream
+              .firstWhere((d) => d > Duration.zero)
+              .timeout(const Duration(seconds: 2));
+        } catch (_) {
+          await Future.delayed(const Duration(milliseconds: 400));
+        }
+        if (mounted) {
+          await _engine.seek(Duration(milliseconds: startAtMs));
+        }
       }
 
       // ── 第 5 步：上报播放开始 ──
@@ -571,7 +593,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     try {
       await _engine.stop();
       await _engine.open(streamUrl, headers: {
-        'Authorization': 'MediaBrowser Token="$token"',
+        'X-Emby-Authorization': ApiClient.buildAuthHeader(token: token),
         'X-Emby-Token': token,
       });
 

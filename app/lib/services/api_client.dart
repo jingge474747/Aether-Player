@@ -1,45 +1,398 @@
+import 'dart:io' show Platform;
+
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../models/auth_models.dart';
 import '../models/media_models.dart';
 import '../models/playback_models.dart';
 
+/// Pure-Dart direct Emby/Jellyfin API client.
+///
+/// Connects directly from the client device (iOS / Android / Windows / macOS /
+/// Linux) to the user's Emby server without requiring a local Go proxy process.
 class ApiClient {
-  /// Centralized proxy base URL for all image & API calls through the Go backend.
-  static const String proxyBaseUrl = 'http://localhost:19800';
+  static const String _clientName = 'Aether';
+  static const String _clientVersion = '1.0.0';
 
-  final Dio _dio;
+  /// Active Emby session metadata used as fallback by static image URL helpers.
+  static String _activeServerUrl = '';
+  static String _activeToken = '';
 
-  ApiClient() : _dio = Dio() {
-    _dio.options.baseUrl = proxyBaseUrl;
-    _dio.options.connectTimeout = const Duration(seconds: 10);
-    _dio.options.receiveTimeout = const Duration(seconds: 10);
-  }
-
-  Future<ServerInfo> testConnection(String serverUrl) async {
-    try {
-      final response = await _dio.post(
-        '/api/auth/connect',
-        data: {'server_url': serverUrl},
-      );
-      return ServerInfo.fromJson(response.data);
-    } on DioException catch (e) {
-      throw Exception('Failed to connect: $e');
+  /// Updates the active Emby server session for image URL generation.
+  static void setActiveSession({required String serverUrl, String? token}) {
+    final normalized = normalizeServerUrl(serverUrl);
+    if (normalized.isNotEmpty) {
+      _activeServerUrl = normalized;
+    }
+    if (token != null && token.isNotEmpty) {
+      _activeToken = token;
     }
   }
 
-  Future<AuthResult> login(String serverUrl, String username, String password) async {
+  /// Clears cached session metadata on logout.
+  static void clearActiveSession() {
+    _activeServerUrl = '';
+    _activeToken = '';
+  }
+
+  /// Normalizes a user-entered Emby server URL (trims whitespace, removes
+  /// trailing slashes, and prepends `http://` when no scheme is provided).
+  static String normalizeServerUrl(String raw) {
+    var trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      trimmed = 'http://$trimmed';
+    }
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  /// Returns a human-readable platform device label for Emby session headers.
+  static String get _deviceName {
+    if (kIsWeb) return 'Web';
+    if (Platform.isIOS) return 'iPhone';
+    if (Platform.isAndroid) return 'Android';
+    if (Platform.isWindows) return 'Windows';
+    if (Platform.isMacOS) return 'macOS';
+    if (Platform.isLinux) return 'Linux';
+    return 'AetherDevice';
+  }
+
+  static String get _deviceId => 'Aether-${_deviceName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '')}';
+
+  /// Builds the standard `X-Emby-Authorization` header value.
+  static String buildAuthHeader({String? token}) {
+    final base =
+        'MediaBrowser Client="$_clientName", Device="$_deviceName", DeviceId="$_deviceId", Version="$_clientVersion"';
+    if (token != null && token.isNotEmpty) {
+      return '$base, Token="$token"';
+    }
+    return base;
+  }
+
+  /// Builds request headers for direct Emby API calls.
+  static Map<String, String> _headers({String? token}) {
+    final headers = <String, String>{
+      'X-Emby-Authorization': buildAuthHeader(token: token),
+      'Accept': 'application/json',
+    };
+    if (token != null && token.isNotEmpty) {
+      headers['X-Emby-Token'] = token;
+    }
+    return headers;
+  }
+
+  /// Strips proxy-only headers (`X-Emby-Server`) and injects standard Emby
+  /// authentication headers for direct `Image.network` requests.
+  static Map<String, String> sanitizeImageHeaders(Map<String, String> raw) {
+    final token = raw['X-Emby-Token'] ?? _activeToken;
+    final cleaned = <String, String>{
+      'Accept': raw['Accept'] ?? 'image/*',
+      'X-Emby-Authorization': buildAuthHeader(token: token),
+    };
+    if (token.isNotEmpty) {
+      cleaned['X-Emby-Token'] = token;
+    }
+    return cleaned;
+  }
+
+  /// Builds a direct Emby image URL for an item.
+  static String directImageUrl(
+    String itemId, {
+    required String serverUrl,
+    String? token,
+    String type = 'Primary',
+    int? maxWidth,
+  }) {
+    final base = normalizeServerUrl(serverUrl);
+    if (base.isEmpty || itemId.isEmpty) return '';
+
+    final effectiveToken = (token != null && token.isNotEmpty)
+        ? token
+        : _activeToken;
+    final query = <String, String>{'Quality': '90'};
+    if (maxWidth != null && maxWidth > 0) {
+      query['MaxWidth'] = '$maxWidth';
+    }
+    if (effectiveToken.isNotEmpty) {
+      query['api_key'] = effectiveToken;
+    }
+
+    final uri = Uri.parse(
+      '$base/Items/${Uri.encodeComponent(itemId)}/Images/${Uri.encodeComponent(type)}',
+    );
+    return uri.replace(queryParameters: query).toString();
+  }
+
+  /// Direct Emby image URL helper with exact tear-off signature compatibility
+  /// for `MediaCard.imageUrlBuilder` and `SearchHintCard.imageUrlBuilder`.
+  ///
+  /// Uses the active Emby session URL set upon login / auto-login / API calls.
+  static String imageProxyUrl(
+    String itemId, {
+    String type = 'Primary',
+    int? maxWidth,
+  }) {
+    return directImageUrl(
+      itemId,
+      serverUrl: _activeServerUrl,
+      token: _activeToken,
+      type: type,
+      maxWidth: maxWidth,
+    );
+  }
+
+  /// Resolves an Emby relative URL (such as `DirectStreamUrl`, `TranscodingUrl`,
+  /// or `DeliveryUrl`) against [serverUrl] and ensures `api_key` is present so
+  /// libmpv handles HTTP 302 redirects cleanly.
+  static String resolveEmbyUrl(
+    String serverUrl,
+    String rawUrl, {
+    String? token,
+  }) {
+    if (rawUrl.isEmpty) return '';
+    final base = normalizeServerUrl(serverUrl);
+    var resolved = rawUrl;
+    if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
+      resolved = base + (rawUrl.startsWith('/') ? rawUrl : '/$rawUrl');
+    }
+
+    if (token != null && token.isNotEmpty) {
+      final uri = Uri.tryParse(resolved);
+      if (uri != null &&
+          !uri.queryParameters.containsKey('api_key') &&
+          !uri.queryParameters.containsKey('ApiKey')) {
+        final nextParams = Map<String, String>.from(uri.queryParameters);
+        nextParams['api_key'] = token;
+        return uri.replace(queryParameters: nextParams).toString();
+      }
+    }
+    return resolved;
+  }
+
+  final Dio _dio;
+
+  ApiClient({Dio? dio}) : _dio = dio ?? Dio() {
+    _dio.options.connectTimeout = const Duration(seconds: 12);
+    _dio.options.receiveTimeout = const Duration(seconds: 15);
+  }
+
+  String _formatDioError(DioException e) {
+    final status = e.response?.statusCode;
+    if (status != null) {
+      return 'HTTP $status (${e.message ?? e.type.name})';
+    }
+    return e.message ?? e.type.name;
+  }
+
+  /// Builds the MKV-first Direct Play `DeviceProfile` sent to Emby
+  /// `/Items/{Id}/PlaybackInfo`.
+  ///
+  /// Advertises full libmpv container/codec/subtitle capabilities so Emby
+  /// prioritizes Direct Play for MKV, 4K/8K HEVC/AV1, lossless/surround audio,
+  /// and embedded ASS/SRT/PGS subtitles instead of forcing server transcoding.
+  Map<String, dynamic> _buildDeviceProfile() {
+    return {
+      'Name': 'Aether Player ($_deviceName)',
+      'Id': _deviceId,
+      'Type': 'DigitalMediaPlayer',
+      'DirectPlayProfiles': [
+        {
+          'Container':
+              'mkv,mp4,m4v,avi,mov,wmv,flv,webm,ts,m2ts,mpg,mpeg,3gp,ogv',
+          'VideoCodec':
+              'h264,hevc,h265,mpeg4,mpeg2video,vp8,vp9,av1,vc1,msmpeg4,h263',
+          'AudioCodec':
+              'aac,mp3,ac3,eac3,dts,dca,truehd,flac,alac,opus,vorbis,pcm_s16le,pcm_s24le,wavpack,wma,wmav2',
+          'Type': 'Video',
+        },
+        {
+          'Container': 'mp3,flac,aac,m4a,wav,ogg,opus,wma,alac,aiff,ape',
+          'AudioCodec': 'mp3,flac,aac,alac,pcm,vorbis,opus,wma,ape',
+          'Type': 'Audio',
+        },
+      ],
+      'DirectStreamingProfiles': [
+        {
+          'Container': 'mkv,ts,mpegts',
+          'VideoCodec': 'h264,hevc,h265,av1,vp9,mpeg2video',
+          'AudioCodec': 'aac,mp3,ac3,eac3,dts,flac,opus',
+          'Type': 'Video',
+        },
+      ],
+      'TranscodingProfiles': [
+        {
+          'Container': 'mp4',
+          'Type': 'Video',
+          'VideoCodec': 'h264',
+          'AudioCodec': 'aac,mp3',
+          'MaxAudioChannels': 6,
+          'Protocol': 'http',
+          'CopyTimestamps': true,
+        },
+        {
+          'Container': 'mp3',
+          'Type': 'Audio',
+          'AudioCodec': 'mp3',
+          'MaxAudioChannels': 2,
+          'Protocol': 'http',
+        },
+      ],
+      'CodecProfiles': const <Map<String, dynamic>>[],
+      'SubtitleProfiles': const [
+        {'Format': 'srt', 'Method': 'External'},
+        {'Format': 'ass', 'Method': 'External'},
+        {'Format': 'ssa', 'Method': 'External'},
+        {'Format': 'subrip', 'Method': 'External'},
+        {'Format': 'vtt', 'Method': 'External'},
+        {'Format': 'sub', 'Method': 'External'},
+        {'Format': 'smi', 'Method': 'External'},
+        {'Format': 'srt', 'Method': 'Embed'},
+        {'Format': 'ass', 'Method': 'Embed'},
+        {'Format': 'ssa', 'Method': 'Embed'},
+        {'Format': 'subrip', 'Method': 'Embed'},
+        {'Format': 'pgssub', 'Method': 'Embed'},
+        {'Format': 'dvdsub', 'Method': 'Embed'},
+        {'Format': 'dvbsub', 'Method': 'Embed'},
+        {'Format': 'pgs', 'Method': 'Embed'},
+        {'Format': 'vtt', 'Method': 'Embed'},
+        {'Format': 'sub', 'Method': 'Embed'},
+        {'Format': 'smi', 'Method': 'Embed'},
+      ],
+    };
+  }
+
+  /// Normalizes Emby's raw `PlaybackInfo` payload so every `MediaSource` has
+  /// absolute URLs (with `api_key`) and an explicit Direct Play URL for MKV.
+  Map<String, dynamic> _normalizePlaybackInfoJson(
+    Map<String, dynamic> raw, {
+    required String serverUrl,
+    required String token,
+    required String itemId,
+  }) {
+    final base = normalizeServerUrl(serverUrl);
+    final rawSources = raw['MediaSources'];
+    if (rawSources is! List) return raw;
+
+    final normalizedSources = rawSources.map((entry) {
+      if (entry is! Map<String, dynamic>) return entry;
+      final source = Map<String, dynamic>.from(entry);
+      final sourceId = (source['Id'] as String?) ?? itemId;
+      final container = ((source['Container'] as String?) ?? '').trim();
+      final supportsDirectPlay = source['SupportsDirectPlay'] as bool? ?? true;
+
+      var directUrl = (source['DirectStreamUrl'] as String?) ?? '';
+      if (directUrl.isNotEmpty) {
+        directUrl = resolveEmbyUrl(base, directUrl, token: token);
+      } else if (supportsDirectPlay) {
+        final ext = container.isNotEmpty ? container : 'mkv';
+        directUrl =
+            '$base/Videos/${Uri.encodeComponent(itemId)}/stream.${Uri.encodeComponent(ext)}'
+            '?Static=true&MediaSourceId=${Uri.encodeQueryComponent(sourceId)}'
+            '&api_key=${Uri.encodeQueryComponent(token)}';
+      }
+      source['DirectStreamUrl'] = directUrl;
+
+      final transcodeUrl = (source['TranscodingUrl'] as String?) ?? '';
+      if (transcodeUrl.isNotEmpty) {
+        source['TranscodingUrl'] =
+            resolveEmbyUrl(base, transcodeUrl, token: token);
+      }
+
+      final rawStreams = source['MediaStreams'];
+      if (rawStreams is List) {
+        source['MediaStreams'] = rawStreams.map((s) {
+          if (s is! Map<String, dynamic>) return s;
+          final stream = Map<String, dynamic>.from(s);
+          final deliveryUrl = (stream['DeliveryUrl'] as String?) ?? '';
+          if (deliveryUrl.isNotEmpty) {
+            stream['DeliveryUrl'] =
+                resolveEmbyUrl(base, deliveryUrl, token: token);
+          }
+          return stream;
+        }).toList();
+      }
+
+      return source;
+    }).toList();
+
+    return {
+      ...raw,
+      'MediaSources': normalizedSources,
+    };
+  }
+
+  // --- Auth ---
+
+  Future<ServerInfo> testConnection(String serverUrl) async {
+    final base = normalizeServerUrl(serverUrl);
+    if (base.isEmpty) {
+      throw Exception('服务器地址不能为空');
+    }
+    try {
+      final response = await _dio.get(
+        '$base/System/Info/Public',
+        options: Options(headers: _headers()),
+      );
+      return ServerInfo.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw Exception('Failed to connect: ${_formatDioError(e)}');
+    }
+  }
+
+  Future<AuthResult> login(
+    String serverUrl,
+    String username,
+    String password,
+  ) async {
+    final base = normalizeServerUrl(serverUrl);
+    if (base.isEmpty) {
+      throw Exception('服务器地址不能为空');
+    }
     try {
       final response = await _dio.post(
-        '/api/auth/login',
+        '$base/Users/AuthenticateByName',
         data: {
-          'server_url': serverUrl,
-          'username': username,
-          'password': password,
+          'Username': username,
+          'Pw': password,
         },
+        options: Options(
+          headers: {
+            ..._headers(),
+            'Content-Type': 'application/json',
+          },
+        ),
       );
-      return AuthResult.fromJson(response.data);
+      final data = Map<String, dynamic>.from(response.data as Map);
+      final token = (data['AccessToken'] as String?) ?? '';
+
+      // Emby's AuthenticateByName does not embed full ServerInfo; fetch it
+      // best-effort so saved server cards show the server name & version.
+      ServerInfo serverInfo = ServerInfo(
+        serverName: Uri.tryParse(base)?.host ?? 'Emby Server',
+        version: '',
+        id: (data['ServerId'] as String?) ?? '',
+      );
+      try {
+        serverInfo = await testConnection(base);
+      } catch (_) {
+        // Keep fallback ServerInfo if /System/Info/Public is restricted.
+      }
+
+      setActiveSession(serverUrl: base, token: token);
+
+      return AuthResult(
+        token: token,
+        user: UserInfo.fromJson(
+          (data['User'] as Map?)?.cast<String, dynamic>() ?? const {},
+        ),
+        server: serverInfo,
+      );
     } on DioException catch (e) {
-      throw Exception('Login failed: $e');
+      throw Exception('Login failed: ${_formatDioError(e)}');
     }
   }
 
@@ -50,16 +403,12 @@ class ApiClient {
     required String token,
     required String userId,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/library/views',
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        '$base/Users/${Uri.encodeComponent(userId)}/Views',
+        options: Options(headers: _headers(token: token)),
       );
       final items = (response.data['Items'] as List<dynamic>?)
               ?.map((e) => MediaFolder.fromJson(e as Map<String, dynamic>))
@@ -67,7 +416,7 @@ class ApiClient {
           [];
       return items;
     } on DioException catch (e) {
-      throw Exception('Failed to get user views: $e');
+      throw Exception('Failed to get user views: ${_formatDioError(e)}');
     }
   }
 
@@ -77,21 +426,21 @@ class ApiClient {
     required String userId,
     int limit = 20,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/library/resume',
-        queryParameters: {'limit': limit},
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        '$base/Users/${Uri.encodeComponent(userId)}/Items/Resume',
+        queryParameters: {
+          'Limit': limit,
+          'Recursive': true,
+          'Fields': 'UserData,MediaStreams',
+        },
+        options: Options(headers: _headers(token: token)),
       );
       return ItemListResponse.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Failed to get resume items: $e');
+      throw Exception('Failed to get resume items: ${_formatDioError(e)}');
     }
   }
 
@@ -101,21 +450,20 @@ class ApiClient {
     required String userId,
     required String seriesId,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/library/seasons',
-        queryParameters: {'seriesId': seriesId},
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        '$base/Shows/${Uri.encodeComponent(seriesId)}/Seasons',
+        queryParameters: {
+          'UserId': userId,
+          'Fields': 'UserData,ChildCount',
+        },
+        options: Options(headers: _headers(token: token)),
       );
       return ItemListResponse.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Failed to get seasons: $e');
+      throw Exception('Failed to get seasons: ${_formatDioError(e)}');
     }
   }
 
@@ -127,25 +475,22 @@ class ApiClient {
     required String seasonId,
     int limit = 50,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/library/episodes',
+        '$base/Shows/${Uri.encodeComponent(seriesId)}/Episodes',
         queryParameters: {
-          'seriesId': seriesId,
-          'seasonId': seasonId,
-          'limit': limit,
+          'UserId': userId,
+          'SeasonId': seasonId,
+          'Fields': 'UserData,MediaStreams,People,ProviderIds',
+          'Limit': limit,
         },
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        options: Options(headers: _headers(token: token)),
       );
       return ItemListResponse.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Failed to get episodes: $e');
+      throw Exception('Failed to get episodes: ${_formatDioError(e)}');
     }
   }
 
@@ -163,33 +508,37 @@ class ApiClient {
     String? parentId,
     String? fields,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final queryParams = <String, dynamic>{
-        'startIndex': startIndex,
-        'limit': limit,
-        'sortBy': sortBy,
-        'sortOrder': sortOrder,
-        'recursive': recursive,
+        'StartIndex': startIndex,
+        'Limit': limit,
+        'SortBy': sortBy,
+        'SortOrder': sortOrder,
+        'Recursive': recursive,
       };
-      if (includeItemTypes != null) queryParams['includeItemTypes'] = includeItemTypes;
-      if (searchTerm != null && searchTerm.isNotEmpty) queryParams['searchTerm'] = searchTerm;
-      if (parentId != null && parentId.isNotEmpty) queryParams['parentId'] = parentId;
-      if (fields != null && fields.isNotEmpty) queryParams['fields'] = fields;
+      if (includeItemTypes != null && includeItemTypes.isNotEmpty) {
+        queryParams['IncludeItemTypes'] = includeItemTypes;
+      }
+      if (searchTerm != null && searchTerm.isNotEmpty) {
+        queryParams['SearchTerm'] = searchTerm;
+      }
+      if (parentId != null && parentId.isNotEmpty) {
+        queryParams['ParentId'] = parentId;
+      }
+      if (fields != null && fields.isNotEmpty) {
+        queryParams['Fields'] = fields;
+      }
 
       final response = await _dio.get(
-        '/api/library/items',
+        '$base/Users/${Uri.encodeComponent(userId)}/Items',
         queryParameters: queryParams,
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        options: Options(headers: _headers(token: token)),
       );
       return ItemListResponse.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Failed to get items: $e');
+      throw Exception('Failed to get items: ${_formatDioError(e)}');
     }
   }
 
@@ -199,35 +548,21 @@ class ApiClient {
     required String userId,
     required String itemId,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/library/items/$itemId',
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        '$base/Users/${Uri.encodeComponent(userId)}/Items/${Uri.encodeComponent(itemId)}',
+        queryParameters: const {
+          'Fields':
+              'MediaStreams,People,ProviderIds,Overview,Genres,ChildCount,Status',
+        },
+        options: Options(headers: _headers(token: token)),
       );
       return MediaItem.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Failed to get item detail: $e');
+      throw Exception('Failed to get item detail: ${_formatDioError(e)}');
     }
-  }
-
-  /// 海报 / 背景图地址：一律走本地 Go 代理，由代理带 token 转发到上游 Emby。
-  ///
-  /// 签名与 `MediaCard.imageUrlBuilder` 一致，可直接作为 tear-off 传入。
-  /// 此前各页手写同一段拼接（近 20 处），代理路径一改就得逐个同步。
-  static String imageProxyUrl(
-    String itemId, {
-    String type = 'Primary',
-    int? maxWidth,
-  }) {
-    var url = '$proxyBaseUrl/api/images/$itemId/$type';
-    if (maxWidth != null) url += '?maxWidth=$maxWidth';
-    return url;
   }
 
   Future<SearchResult> search({
@@ -237,22 +572,60 @@ class ApiClient {
     required String term,
     int limit = 20,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/search',
-        queryParameters: {'term': term, 'limit': limit},
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        '$base/Search/Hints',
+        queryParameters: {
+          'UserId': userId,
+          'SearchTerm': term,
+          'Limit': limit,
+        },
+        options: Options(headers: _headers(token: token)),
       );
       return SearchResult.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Search failed: $e');
+      throw Exception('Search failed: ${_formatDioError(e)}');
     }
+  }
+
+  // --- Playback ---
+
+  Future<Map<String, dynamic>> _fetchPlaybackInfoRaw({
+    required String serverUrl,
+    required String token,
+    required String userId,
+    required String itemId,
+  }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
+    final response = await _dio.post(
+      '$base/Items/${Uri.encodeComponent(itemId)}/PlaybackInfo',
+      queryParameters: {
+        'UserId': userId,
+      },
+      data: {
+        'UserId': userId,
+        'DeviceId': _deviceId,
+        'MaxStreamingBitrate': 140000000,
+        'AutoOpenLiveStream': true,
+        'IsPlayback': true,
+        'DeviceProfile': _buildDeviceProfile(),
+      },
+      options: Options(
+        headers: {
+          ..._headers(token: token),
+          'Content-Type': 'application/json',
+        },
+      ),
+    );
+    return _normalizePlaybackInfoJson(
+      response.data as Map<String, dynamic>,
+      serverUrl: base,
+      token: token,
+      itemId: itemId,
+    );
   }
 
   Future<MediaStreamInfo> getPlaybackInfo({
@@ -262,40 +635,37 @@ class ApiClient {
     required String itemId,
   }) async {
     try {
-      final response = await _dio.get(
-        '/api/playback/$itemId/info',
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+      final normalized = await _fetchPlaybackInfoRaw(
+        serverUrl: serverUrl,
+        token: token,
+        userId: userId,
+        itemId: itemId,
       );
-      return MediaStreamInfo.fromJson(response.data as Map<String, dynamic>);
+      return MediaStreamInfo.fromJson(normalized);
     } on DioException catch (e) {
-      throw Exception('Failed to get playback info: $e');
+      throw Exception('Failed to get playback info: ${_formatDioError(e)}');
     }
   }
 
-  /// 获取完整播放信息（含 DirectStreamUrl / TranscodingUrl）
+  /// Fetches full Emby PlaybackInfo (with resolved absolute DirectStreamUrl /
+  /// TranscodingUrl / external subtitle DeliveryUrl).
   Future<PlaybackInfo> getPlaybackInfoFull(
     String itemId, {
     required String serverUrl,
     required String token,
     required String userId,
   }) async {
-    final resp = await _dio.get(
-      '/api/playback/$itemId/info',
-      options: Options(
-        headers: {
-          'X-Emby-Server': serverUrl,
-          'X-Emby-Token': token,
-          'X-Emby-User': userId,
-        },
-      ),
-    );
-    return PlaybackInfo.fromJson(resp.data as Map<String, dynamic>);
+    try {
+      final normalized = await _fetchPlaybackInfoRaw(
+        serverUrl: serverUrl,
+        token: token,
+        userId: userId,
+        itemId: itemId,
+      );
+      return PlaybackInfo.fromJson(normalized);
+    } on DioException catch (e) {
+      throw Exception('Failed to get playback info: ${_formatDioError(e)}');
+    }
   }
 
   Future<String> getTranscodeStreamUrl(
@@ -305,50 +675,46 @@ class ApiClient {
     required String serverUrl,
     required String token,
   }) async {
-    var path = '/api/playback/$itemId/transcode';
-    final params = <String>[];
-    if (maxBitrate != null) params.add('maxBitrate=$maxBitrate');
-    if (maxHeight != null) params.add('maxHeight=$maxHeight');
-    if (params.isNotEmpty) path += '?${params.join('&')}';
-    final resp = await _dio.get(
-      path,
-      options: Options(
-        headers: {
-          'X-Emby-Server': serverUrl,
-          'X-Emby-Token': token,
-        },
-      ),
-    );
-    return (resp.data as Map<String, dynamic>)['streamUrl'] as String;
+    final base = normalizeServerUrl(serverUrl);
+    final params = <String, String>{
+      'api_key': token,
+      'VideoCodec': 'h264',
+      'AudioCodec': 'aac',
+      'MaxStreamingBitrate': '${maxBitrate ?? 20000000}',
+    };
+    if (maxHeight != null && maxHeight > 0) {
+      params['MaxHeight'] = '$maxHeight';
+    }
+    return Uri.parse('$base/Videos/${Uri.encodeComponent(itemId)}/stream')
+        .replace(queryParameters: params)
+        .toString();
   }
 
   // --- Playback Reporting ---
 
-  /// Get the direct play / transcode stream URL for an item.
+  /// Builds a direct-play video stream URL (defaults to MKV-friendly static stream).
   Future<String> getVideoStreamUrl({
     required String serverUrl,
     required String token,
     required String itemId,
-    String container = 'mp4',
+    String container = 'mkv',
+    String? mediaSourceId,
   }) async {
-    try {
-      final response = await _dio.get(
-        '/api/playback/$itemId/stream',
-        queryParameters: {'container': container},
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-          },
-        ),
-      );
-      return response.data['streamUrl'] as String;
-    } on DioException catch (e) {
-      throw Exception('Failed to get stream URL: $e');
+    final base = normalizeServerUrl(serverUrl);
+    final ext = container.trim().isNotEmpty ? container.trim() : 'mkv';
+    final params = <String, String>{
+      'Static': 'true',
+      'api_key': token,
+    };
+    if (mediaSourceId != null && mediaSourceId.isNotEmpty) {
+      params['MediaSourceId'] = mediaSourceId;
     }
+    return Uri.parse(
+      '$base/Videos/${Uri.encodeComponent(itemId)}/stream.${Uri.encodeComponent(ext)}',
+    ).replace(queryParameters: params).toString();
   }
 
-  /// Report playback started to Emby server.
+  /// Reports playback started directly to Emby `/Sessions/Playing`.
   Future<void> reportPlaybackStarted({
     required String serverUrl,
     required String token,
@@ -356,27 +722,30 @@ class ApiClient {
     String mediaSourceId = '',
     String playSessionId = '',
   }) async {
+    final base = normalizeServerUrl(serverUrl);
     try {
       await _dio.post(
-        '/api/playback/started',
+        '$base/Sessions/Playing',
         data: {
-          'itemId': itemId,
-          'mediaSourceId': mediaSourceId,
-          'playSessionId': playSessionId,
+          'ItemId': itemId,
+          'MediaSourceId': mediaSourceId,
+          'PlaySessionId': playSessionId,
+          'CanSeek': true,
+          'IsPaused': false,
         },
         options: Options(
           headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
+            ..._headers(token: token),
+            'Content-Type': 'application/json',
           },
         ),
       );
     } on DioException catch (e) {
-      throw Exception('Failed to report playback started: $e');
+      throw Exception('Failed to report playback started: ${_formatDioError(e)}');
     }
   }
 
-  /// Report playback progress to Emby server.
+  /// Reports playback progress directly to Emby `/Sessions/Playing/Progress`.
   Future<void> reportPlaybackProgress({
     required String serverUrl,
     required String token,
@@ -386,29 +755,31 @@ class ApiClient {
     String mediaSourceId = '',
     String playSessionId = '',
   }) async {
+    final base = normalizeServerUrl(serverUrl);
     try {
       await _dio.post(
-        '/api/playback/progress',
+        '$base/Sessions/Playing/Progress',
         data: {
-          'itemId': itemId,
-          'mediaSourceId': mediaSourceId,
-          'playSessionId': playSessionId,
-          'positionTicks': positionTicks,
-          'isPaused': isPaused,
+          'ItemId': itemId,
+          'MediaSourceId': mediaSourceId,
+          'PlaySessionId': playSessionId,
+          'PositionTicks': positionTicks,
+          'IsPaused': isPaused,
+          'CanSeek': true,
         },
         options: Options(
           headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
+            ..._headers(token: token),
+            'Content-Type': 'application/json',
           },
         ),
       );
     } on DioException catch (e) {
-      throw Exception('Failed to report playback progress: $e');
+      throw Exception('Failed to report playback progress: ${_formatDioError(e)}');
     }
   }
 
-  /// Report playback stopped to Emby server.
+  /// Reports playback stopped directly to Emby `/Sessions/Playing/Stopped`.
   Future<void> reportPlaybackStopped({
     required String serverUrl,
     required String token,
@@ -417,54 +788,45 @@ class ApiClient {
     String mediaSourceId = '',
     String playSessionId = '',
   }) async {
+    final base = normalizeServerUrl(serverUrl);
     try {
       await _dio.post(
-        '/api/playback/stopped',
+        '$base/Sessions/Playing/Stopped',
         data: {
-          'itemId': itemId,
-          'mediaSourceId': mediaSourceId,
-          'playSessionId': playSessionId,
-          'positionTicks': positionTicks,
+          'ItemId': itemId,
+          'MediaSourceId': mediaSourceId,
+          'PlaySessionId': playSessionId,
+          'PositionTicks': positionTicks,
         },
         options: Options(
           headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
+            ..._headers(token: token),
+            'Content-Type': 'application/json',
           },
         ),
       );
     } on DioException catch (e) {
-      throw Exception('Failed to report playback stopped: $e');
+      throw Exception('Failed to report playback stopped: ${_formatDioError(e)}');
     }
   }
 
   // --- Audio ---
 
-  /// Get audio stream URL for the given item.
+  /// Builds a direct-play audio stream URL.
   Future<String> getAudioStreamUrl({
     required String serverUrl,
     required String token,
     required String itemId,
   }) async {
-    try {
-      final response = await _dio.get(
-        '/api/playback/$itemId/audio/stream',
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-          },
-        ),
-      );
-      return response.data['streamUrl'] as String;
-    } on DioException catch (e) {
-      throw Exception('Failed to get audio stream URL: $e');
-    }
+    final base = normalizeServerUrl(serverUrl);
+    return Uri.parse('$base/Audio/${Uri.encodeComponent(itemId)}/stream')
+        .replace(queryParameters: {'Static': 'true', 'api_key': token})
+        .toString();
   }
 
   // --- Favorites ---
 
-  /// Toggle favorite status of an item.
+  /// Toggles favorite status directly on Emby.
   Future<bool> toggleFavorite({
     required String serverUrl,
     required String token,
@@ -472,74 +834,68 @@ class ApiClient {
     required String itemId,
     required bool isFavorite,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    final action = isFavorite ? 'UnmarkFavorite' : 'MarkFavorite';
     try {
-      final response = await _dio.post(
-        '/api/users/favorites/toggle',
-        data: {
-          'itemId': itemId,
-          'isFavorite': isFavorite,
-        },
+      await _dio.post(
+        '$base/Users/${Uri.encodeComponent(userId)}/Items/${Uri.encodeComponent(itemId)}/$action',
         options: Options(
           headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
+            ..._headers(token: token),
+            'Content-Type': 'application/json',
           },
         ),
       );
-      return response.data['isFavorite'] as bool;
+      return !isFavorite;
     } on DioException catch (e) {
-      throw Exception('Failed to toggle favorite: $e');
+      throw Exception('Failed to toggle favorite: ${_formatDioError(e)}');
     }
   }
 
-  /// Get all favorite items for the user.
+  /// Gets all favorite items for the user directly from Emby.
   Future<ItemListResponse> getFavoriteItems({
     required String serverUrl,
     required String token,
     required String userId,
     int limit = 50,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/users/favorites',
-        queryParameters: {'limit': limit},
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        '$base/Users/${Uri.encodeComponent(userId)}/Items',
+        queryParameters: {
+          'Filters': 'IsFavorite',
+          'Limit': limit,
+          'Recursive': true,
+          'Fields': 'UserData',
+        },
+        options: Options(headers: _headers(token: token)),
       );
       return ItemListResponse.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Failed to get favorites: $e');
+      throw Exception('Failed to get favorites: ${_formatDioError(e)}');
     }
   }
 
   // --- User Profile ---
 
-  /// Get detailed user profile information.
+  /// Gets detailed user profile information directly from Emby.
   Future<Map<String, dynamic>> getUserProfile({
     required String serverUrl,
     required String token,
     required String userId,
   }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '/api/users/profile',
-        options: Options(
-          headers: {
-            'X-Emby-Server': serverUrl,
-            'X-Emby-Token': token,
-            'X-Emby-User': userId,
-          },
-        ),
+        '$base/Users/${Uri.encodeComponent(userId)}',
+        options: Options(headers: _headers(token: token)),
       );
       return response.data as Map<String, dynamic>;
     } on DioException catch (e) {
-      throw Exception('Failed to get user profile: $e');
+      throw Exception('Failed to get user profile: ${_formatDioError(e)}');
     }
   }
 }

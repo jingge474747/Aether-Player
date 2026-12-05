@@ -59,11 +59,22 @@ class _MediaCardState extends State<MediaCard>
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final imageUrl = widget.imageUrlBuilder(
-      item.id,
-      type: 'Primary',
-      maxWidth: 300,
-    );
+    final headerServer = widget.imageHeaders['X-Emby-Server'] ?? '';
+    final headerToken = widget.imageHeaders['X-Emby-Token'];
+    final imageUrl = identical(widget.imageUrlBuilder, ApiClient.imageProxyUrl) &&
+            headerServer.isNotEmpty
+        ? ApiClient.directImageUrl(
+            item.id,
+            serverUrl: headerServer,
+            token: headerToken,
+            type: 'Primary',
+            maxWidth: 300,
+          )
+        : widget.imageUrlBuilder(
+            item.id,
+            type: 'Primary',
+            maxWidth: 300,
+          );
 
     return MouseRegion(
       onEnter: (_) => setState(() => _isHovered = true),
@@ -250,13 +261,11 @@ class _PosterSection extends StatelessWidget {
           Container(
             width: double.infinity,
             color: AppColors.stardust,
-            child: item.hasPrimaryImage && _serverReady
+            child: item.hasPrimaryImage && _serverReady && imageUrl.isNotEmpty
                 ? Image.network(
                     imageUrl,
                     fit: BoxFit.cover,
-                    // X-Emby-Server / X-Emby-Token 由调用方注入，
-                    // 缺失时本地代理无法定位上游而返回 502
-                    headers: {'Accept': 'image/*', ...headers},
+                    headers: ApiClient.sanitizeImageHeaders(headers),
                     errorBuilder: (_, __, ___) => _buildPlaceholder(),
                     // 参数名避开字段 progress：此处是图片下载事件，非播放进度
                     loadingBuilder: (_, child, chunk) {
@@ -412,10 +421,19 @@ class SearchHintCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final imageUrl = imageUrlBuilder(hint.id, type: 'Primary', maxWidth: 200);
-    // 与 MediaCard 同理：地址未就绪时请求必然被代理拒绝(502)，
-    // 而 NetworkImage 的相等性不含 headers，首帧失败后补头也不会重新解析
-    final serverReady = (imageHeaders['X-Emby-Server'] ?? '').isNotEmpty;
+    final headerServer = imageHeaders['X-Emby-Server'] ?? '';
+    final headerToken = imageHeaders['X-Emby-Token'];
+    final imageUrl = identical(imageUrlBuilder, ApiClient.imageProxyUrl) &&
+            headerServer.isNotEmpty
+        ? ApiClient.directImageUrl(
+            hint.id,
+            serverUrl: headerServer,
+            token: headerToken,
+            type: 'Primary',
+            maxWidth: 200,
+          )
+        : imageUrlBuilder(hint.id, type: 'Primary', maxWidth: 200);
+    final serverReady = headerServer.isNotEmpty && imageUrl.isNotEmpty;
 
     return ListTile(
       leading: ClipRRect(
@@ -427,7 +445,7 @@ class SearchHintCard extends StatelessWidget {
               ? Image.network(
                   imageUrl,
                   fit: BoxFit.cover,
-                  headers: {'Accept': 'image/*', ...imageHeaders},
+                  headers: ApiClient.sanitizeImageHeaders(imageHeaders),
                   errorBuilder: (_, __, ___) => _buildSmallPlaceholder(theme),
                 )
               : _buildSmallPlaceholder(theme),

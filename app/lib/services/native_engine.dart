@@ -324,6 +324,9 @@ class NativeFfiEngine implements PlayerEngine {
   Stream<void> get tracksStream => _tracksController.stream;
 
   @override
+  Stream<String> get errorStream => const Stream.empty();
+
+  @override
   PlayerState get currentState => _currentState;
 
   @override

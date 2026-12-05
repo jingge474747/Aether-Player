@@ -125,9 +125,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       return;
     }
 
-    // 根据用户设置创建对应引擎
+    // 根据用户设置创建对应引擎（注入硬解与字幕缩放配置）
     final engineType = ref.read(playerEngineProvider);
-    final engine = PlayerEngineFactory.create(engineType);
+    final settingsService = ref.read(settingsServiceProvider);
+    final hwAccel = await settingsService.getHardwareAcceleration();
+    final subtitleScale = await settingsService.getSubtitleSize();
+    if (!mounted) return;
+
+    final engine = PlayerEngineFactory.create(
+      engineType,
+      enableHardwareAcceleration: hwAccel,
+      subtitleScale: subtitleScale,
+    );
 
     // 创建控制器（传入指定引擎）
     final controller = PlayerController(

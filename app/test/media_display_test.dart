@@ -63,23 +63,61 @@ void main() {
     });
   });
 
-  group('ApiClient.imageProxyUrl', () {
-    test('默认取 Primary 且不附加空的 maxWidth', () {
-      expect(
-        ApiClient.imageProxyUrl('abc'),
-        '${ApiClient.proxyBaseUrl}/api/images/abc/Primary',
+  group('ApiClient direct Emby URL helpers', () {
+    setUp(() {
+      ApiClient.setActiveSession(
+        serverUrl: 'https://emby.example.com:8920/',
+        token: 'tok-123',
       );
     });
 
-    test('指定图片类型与宽度上限', () {
+    tearDown(ApiClient.clearActiveSession);
+
+    test('normalizeServerUrl 清理尾部斜杠并补全协议', () {
       expect(
-        ApiClient.imageProxyUrl('abc', type: 'Backdrop', maxWidth: 800),
-        '${ApiClient.proxyBaseUrl}/api/images/abc/Backdrop?maxWidth=800',
+        ApiClient.normalizeServerUrl(' 192.168.1.10:8096/// '),
+        'http://192.168.1.10:8096',
+      );
+      expect(
+        ApiClient.normalizeServerUrl('https://emby.example.com/emby/'),
+        'https://emby.example.com/emby',
       );
     });
 
-    test('一律指向本地代理，而不是远端 Emby（token 不落到前端 URL 上）', () {
-      expect(ApiClient.imageProxyUrl('abc'), startsWith('http://localhost:'));
+    test('directImageUrl 直连 Emby 图片并携带 Quality / MaxWidth / api_key', () {
+      final url = ApiClient.directImageUrl(
+        'abc',
+        serverUrl: 'https://emby.example.com:8920',
+        token: 'tok-123',
+        type: 'Backdrop',
+        maxWidth: 800,
+      );
+      final uri = Uri.parse(url);
+      expect(uri.origin, 'https://emby.example.com:8920');
+      expect(uri.path, '/Items/abc/Images/Backdrop');
+      expect(uri.queryParameters['MaxWidth'], '800');
+      expect(uri.queryParameters['api_key'], 'tok-123');
+    });
+
+    test('imageProxyUrl 兼容旧签名并直连当前会话 Emby 服务器', () {
+      final url = ApiClient.imageProxyUrl('abc');
+      final uri = Uri.parse(url);
+      expect(uri.origin, 'https://emby.example.com:8920');
+      expect(uri.path, '/Items/abc/Images/Primary');
+      expect(uri.queryParameters['api_key'], 'tok-123');
+    });
+
+    test('resolveEmbyUrl 补全相对直连 MKV 地址并附带 api_key', () {
+      final resolved = ApiClient.resolveEmbyUrl(
+        'http://192.168.1.10:8096/',
+        '/Videos/42/stream.mkv?Static=true&MediaSourceId=ms1',
+        token: 'tok-123',
+      );
+      final uri = Uri.parse(resolved);
+      expect(uri.origin, 'http://192.168.1.10:8096');
+      expect(uri.path, '/Videos/42/stream.mkv');
+      expect(uri.queryParameters['Static'], 'true');
+      expect(uri.queryParameters['api_key'], 'tok-123');
     });
   });
 }

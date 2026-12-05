@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
+import '../services/api_client.dart';
 import '../theme/app_colors.dart';
 
 /// 剧集卡片 - 用于横向滚动列表（继续观看）
@@ -69,15 +70,15 @@ class _EpisodeCardState extends State<EpisodeCard> {
                         width: 160,
                         height: 90,
                         color: AppColors.nebulaDark,
-                        child: widget.imageUrl != null
+                        child: (widget.imageUrl != null &&
+                                widget.imageUrl!.isNotEmpty)
                             ? Image.network(
                                 widget.imageUrl!,
                                 fit: BoxFit.cover,
                                 headers: widget.token != null
-                                    ? {
+                                    ? ApiClient.sanitizeImageHeaders({
                                         'X-Emby-Token': widget.token!,
-                                        'X-Emby-Server': widget.serverUrl ?? '',
-                                      }
+                                      })
                                     : null,
                                 errorBuilder: (_, __, ___) => _placeholder(),
                               )

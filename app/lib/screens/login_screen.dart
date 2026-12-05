@@ -40,7 +40,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final username = _usernameController.text.trim();
     final password = _passwordController.text;
 
-    if (serverUrl.isEmpty || username.isEmpty || password.isEmpty) return;
+    if (serverUrl.isEmpty || username.isEmpty) return;
 
     final success = await ref.read(authProvider.notifier).login(
           serverUrl,

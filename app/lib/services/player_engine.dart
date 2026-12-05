@@ -84,6 +84,9 @@ abstract class PlayerEngine {
   /// 仅在 open() 之后同步读取会拿到空列表。
   Stream<void> get tracksStream;
 
+  /// 底层播放器错误事件流（解封装/网络/解码失败时推送给 UI）。
+  Stream<String> get errorStream;
+
   // ── 状态属性 ──────────────────────────────────────────────────
 
   /// 当前播放器状态

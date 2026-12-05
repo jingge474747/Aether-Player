@@ -27,19 +27,22 @@ android {
         versionName = flutter.versionName
     }
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            pickFirsts += setOf(
+                "**/libc++_shared.so",
+                "**/libmpv.so",
+            )
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // Signing with debug keys so `flutter build apk --release` works out of the box.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
-}
-
-dependencies {
-    // Go backend AAR (built by gomobile bind in CI)
-    // File: android/app/libs/aether-server.aar
-    implementation(files("libs/aether-server.aar"))
 }
 
 flutter {

@@ -2,40 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'feat/*']
   pull_request:
     branches: [main, dev]
+  workflow_dispatch:
 
 jobs:
-  # ──────────────────────────────────────────────
-  #  Go Backend — Build & Test
-  # ──────────────────────────────────────────────
-  go-build:
-    name: Go Backend
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: server
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-          cache-dependency-path: server/go.sum
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test ./...
-
-      - name: Build
-        run: go build -o /dev/null ./cmd/api/
-
   # ──────────────────────────────────────────────
   #  Flutter App — Analyze & Test
   # ──────────────────────────────────────────────
@@ -68,38 +40,12 @@ jobs:
         run: flutter test
 
   # ──────────────────────────────────────────────
-  #  C++ 播放引擎 — 编译验证
-  #  BUILD_ENGINE 默认关闭，此前 engine/ 下的 C++ 代码
-  #  从未经过任何自动化编译验证
+  #  iOS 构建（无签名 IPA — 支持 Sideloadly / AltStore / TrollStore）
   # ──────────────────────────────────────────────
-  build-engine:
-    name: C++ Engine
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libmpv-dev
-
-      - name: CMake Configure
-        run: cmake -B build/engine -S engine -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-      - name: CMake Build
-        run: cmake --build build/engine
-
-      - name: Verify artifact
-        run: |
-          ls -lh build/engine/libaether_engine.so
-          echo "✅ C++ engine compiled against libmpv"
-
-  # ──────────────────────────────────────────────
-  #  Linux 构建 + 产物上传
-  # ──────────────────────────────────────────────
-  build-linux:
-    name: Build Linux
-    runs-on: ubuntu-latest
+  build-ios:
+    name: Build iOS (IPA)
+    needs: flutter-check
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -109,89 +55,7 @@ jobs:
           channel: stable
           cache: true
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-          cache-dependency-path: server/go.sum
-
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libgtk-3-dev libmpv-dev mpv libsecret-1-dev
-
-      - name: CMake Configure
-        run: cmake -B build -G Ninja
-
-      - name: CMake Build
-        run: cmake --build build
-
-      - name: Verify bundle
-        run: |
-          ls -lh build/output/aether-server
-          ls -lh app/build/linux/x64/release/bundle/aether
-          ls -lh app/build/linux/x64/release/bundle/aether-server
-          echo "✅ Go server bundled into Flutter app"
-
-      # ── 打包 + 上传产物 ──
-      - name: Package artifacts
-        run: |
-          VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(git rev-parse --short HEAD)")
-          echo "VERSION=${VERSION}" >> $GITHUB_ENV
-
-          tar -czf aether-server-${VERSION}-linux-amd64.tar.gz -C build/output aether-server
-          tar -czf aether-${VERSION}-linux-amd64.tar.gz -C app/build/linux/x64/release bundle
-
-      - name: Upload server artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: aether-server-${{ env.VERSION }}-linux-amd64
-          path: aether-server-${{ env.VERSION }}-linux-amd64.tar.gz
-          retention-days: 30
-
-      - name: Upload app artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: aether-${{ env.VERSION }}-linux-amd64
-          path: aether-${{ env.VERSION }}-linux-amd64.tar.gz
-          retention-days: 30
-
-  # ──────────────────────────────────────────────
-  #  Windows 构建 + 产物上传
-  #  使用 windows-2022 (VS 2022 + NativeDesktop workload)
-  # ──────────────────────────────────────────────
-  build-windows:
-    name: Build Windows
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.32.x"
-          channel: stable
-          cache: true
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-          cache-dependency-path: server/go.sum
-
-      # ── 验证 VS 2022 安装 ──
-      - name: Verify Visual Studio
-        shell: bash
-        run: |
-          "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
-          "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationVersion
-
-      # ── Go 后端 (Windows) ──
-      - name: Build Go backend
-        shell: bash
-        run: |
-          cd server
-          go build -ldflags="-s -w" -o ../build/output/aether-server.exe ./cmd/api/
-
-      # ── Flutter Windows (VS 2022) ──
-      - name: Flutter pub get
+      - name: Install deps
         working-directory: app
         run: flutter pub get
 
@@ -199,49 +63,35 @@ jobs:
         working-directory: app
         run: dart run slang
 
-      - name: Build Flutter Windows
+      - name: Build iOS (no-codesign)
         working-directory: app
-        run: flutter build windows --release
+        run: flutter build ios --release --no-codesign
 
-      # ── 合并 Go 后端到 Flutter bundle ──
-      - name: Bundle Go backend
-        shell: bash
-        run: |
-          cp build/output/aether-server.exe app/build/windows/x64/runner/Release/
-          ls -lh app/build/windows/x64/runner/Release/aether-server.exe
-          echo "✅ Go server bundled into Flutter Windows app"
-
-      # ── 打包 + 上传产物 ──
-      - name: Package artifacts
-        shell: bash
+      - name: Package unsigned IPA
         run: |
           VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(git rev-parse --short HEAD)")
           echo "VERSION=${VERSION}" >> $GITHUB_ENV
 
-          cd app/build/windows/x64/runner/Release
-          7z a ../../../../../../aether-${VERSION}-windows-amd64.zip .
-          cd ../../../../../../
-          cp build/output/aether-server.exe aether-server-${VERSION}-windows-amd64.exe
+          mkdir -p build/ios-ipa/Payload
+          cp -R app/build/ios/iphoneos/Runner.app build/ios-ipa/Payload/
+          cd build/ios-ipa
+          zip -r "../../aether-${VERSION}-ios-unsigned.ipa" Payload
+          cd ../..
+          ls -lh "aether-${VERSION}-ios-unsigned.ipa"
 
-      - name: Upload server artifact
+      - name: Upload iOS IPA
         uses: actions/upload-artifact@v4
         with:
-          name: aether-server-${{ env.VERSION }}-windows-amd64
-          path: aether-server-${{ env.VERSION }}-windows-amd64.exe
-          retention-days: 30
-
-      - name: Upload app artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: aether-${{ env.VERSION }}-windows-amd64
-          path: aether-${{ env.VERSION }}-windows-amd64.zip
+          name: aether-${{ env.VERSION }}-ios-ipa
+          path: aether-${{ env.VERSION }}-ios-unsigned.ipa
           retention-days: 30
 
   # ──────────────────────────────────────────────
-  #  Android 构建 + 产物上传
+  #  Android 构建（直连 Emby，无需 gomobile）
   # ──────────────────────────────────────────────
   build-android:
-    name: Build Android
+    name: Build Android (APK)
+    needs: flutter-check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -251,31 +101,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-          cache-dependency-path: server/go.sum
-
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.32.x"
           channel: stable
           cache: true
 
-      # ── Build Go backend as Android AAR via gomobile ──
-      - name: Install gomobile
-        run: |
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
-          gomobile init
-
-      - name: Build AAR
-        working-directory: server
-        run: |
-          ANDROID_HOME=$ANDROID_HOME gomobile bind -target=android -androidapi=23 -javapkg=com.aether.server -o ../app/android/app/libs/aether-server.aar ./mobile
-          ls -lh ../app/android/app/libs/aether-server.aar
-
-      - name: Flutter pub get
+      - name: Install deps
         working-directory: app
         run: flutter pub get
 
@@ -287,18 +119,12 @@ jobs:
         working-directory: app
         run: flutter build apk --release
 
-      - name: Build App Bundle
-        working-directory: app
-        run: flutter build appbundle --release
-
-      # ── 打包 + 上传产物 ──
       - name: Package artifacts
         run: |
           VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(git rev-parse --short HEAD)")
           echo "VERSION=${VERSION}" >> $GITHUB_ENV
-
-          cp app/build/app/outputs/flutter-apk/app-release.apk aether-${VERSION}-android.apk
-          cp app/build/app/outputs/bundle/release/app-release.aab aether-${VERSION}-android.aab
+          cp app/build/app/outputs/flutter-apk/app-release.apk "aether-${VERSION}-android.apk"
+          ls -lh "aether-${VERSION}-android.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -307,9 +133,48 @@ jobs:
           path: aether-${{ env.VERSION }}-android.apk
           retention-days: 30
 
-      - name: Upload AAB
+  # ──────────────────────────────────────────────
+  #  Windows 构建（直连 Emby，无需打包 Go 后端）
+  # ──────────────────────────────────────────────
+  build-windows:
+    name: Build Windows (ZIP)
+    needs: flutter-check
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.32.x"
+          channel: stable
+          cache: true
+
+      - name: Install deps
+        working-directory: app
+        run: flutter pub get
+
+      - name: Generate i18n
+        working-directory: app
+        run: dart run slang
+
+      - name: Build Flutter Windows
+        working-directory: app
+        run: flutter build windows --release
+
+      - name: Package artifacts
+        shell: bash
+        run: |
+          VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(git rev-parse --short HEAD)")
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+
+          cd app/build/windows/x64/runner/Release
+          7z a "../../../../../../aether-${VERSION}-windows-amd64.zip" .
+          cd ../../../../../../
+          ls -lh "aether-${VERSION}-windows-amd64.zip"
+
+      - name: Upload Windows ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: aether-${{ env.VERSION }}-android-aab
-          path: aether-${{ env.VERSION }}-android.aab
+          name: aether-${{ env.VERSION }}-windows-amd64
+          path: aether-${{ env.VERSION }}-windows-amd64.zip
           retention-days: 30
