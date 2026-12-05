@@ -135,7 +135,7 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
     // Pass selected audio/subtitle track indices to the player.
     // PlayerController.selectAudioTrack / selectSubtitleTrack are called
     // after the stream is loaded so the engine can apply the selection.
-    Navigator.of(context).push(MaterialPageRoute(
+    Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
       builder: (_) => PlayerPage(
         itemId: _item.id,
         title: _item.name,

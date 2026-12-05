@@ -476,11 +476,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       );
 
       // ── 第 3 步：打开播放器 ──
+      // 流地址已携带 api_key，不向 libmpv 传入含逗号的 X-Emby-Authorization，
+      // 避免 libmpv 按逗号拆分 http-header-fields 或导致 302 网盘直链返回 403。
       await _engine.open(
         streamUrl,
-        headers: {
-          'X-Emby-Authorization': ApiClient.buildAuthHeader(token: token),
-          'X-Emby-Token': token,
+        headers: const {
+          'User-Agent': 'Aether/1.0.0',
         },
       );
 
@@ -592,10 +593,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
     try {
       await _engine.stop();
-      await _engine.open(streamUrl, headers: {
-        'X-Emby-Authorization': ApiClient.buildAuthHeader(token: token),
-        'X-Emby-Token': token,
-      });
+      await _engine.open(
+        streamUrl,
+        headers: const {
+          'User-Agent': 'Aether/1.0.0',
+        },
+      );
 
       if (resumeAt.inMilliseconds > 0) {
         // open 刚返回时引擎尚未就绪，立刻 seek 会被忽略

@@ -157,7 +157,18 @@ class ApiClient {
     final base = normalizeServerUrl(serverUrl);
     var resolved = rawUrl;
     if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
-      resolved = base + (rawUrl.startsWith('/') ? rawUrl : '/$rawUrl');
+      final path = rawUrl.startsWith('/') ? rawUrl : '/$rawUrl';
+      final baseUri = Uri.tryParse(base);
+      final basePath = (baseUri?.path ?? '').replaceAll(RegExp(r'/+$'), '');
+      // 反向代理挂子路径（如 https://host/emby）时，Emby 下发的 DirectStreamUrl
+      // 常已自带 /emby/videos/... 前缀，直接拼接会变成 /emby/emby/... 导致 404。
+      if (baseUri != null &&
+          basePath.isNotEmpty &&
+          (path == basePath || path.startsWith('$basePath/'))) {
+        resolved = '${baseUri.origin}$path';
+      } else {
+        resolved = '$base$path';
+      }
     }
 
     if (token != null && token.isNotEmpty) {

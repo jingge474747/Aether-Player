@@ -107,7 +107,7 @@ void main() {
       expect(uri.queryParameters['api_key'], 'tok-123');
     });
 
-    test('resolveEmbyUrl 补全相对直连 MKV 地址并附带 api_key', () {
+    test('resolveEmbyUrl 补全相对直连 MKV 地址并附带 api_key，不重复拼接子路径', () {
       final resolved = ApiClient.resolveEmbyUrl(
         'http://192.168.1.10:8096/',
         '/Videos/42/stream.mkv?Static=true&MediaSourceId=ms1',
@@ -118,6 +118,16 @@ void main() {
       expect(uri.path, '/Videos/42/stream.mkv');
       expect(uri.queryParameters['Static'], 'true');
       expect(uri.queryParameters['api_key'], 'tok-123');
+
+      final subpathResolved = ApiClient.resolveEmbyUrl(
+        'https://emby.example.com/emby/',
+        '/emby/videos/42/stream.mkv?Static=true',
+        token: 'tok-123',
+      );
+      final subpathUri = Uri.parse(subpathResolved);
+      expect(subpathUri.origin, 'https://emby.example.com');
+      expect(subpathUri.path, '/emby/videos/42/stream.mkv');
+      expect(subpathUri.queryParameters['api_key'], 'tok-123');
     });
   });
 }

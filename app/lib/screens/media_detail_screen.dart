@@ -250,7 +250,7 @@ class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
                             final startAtMs = item.userData != null && item.userData!.playbackPositionTicks > 0
                                 ? item.userData!.playbackPositionTicks ~/ 10000
                                 : 0;
-                            Navigator.of(context).push(MaterialPageRoute(
+                            Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
                               builder: (_) => PlayerPage(
                                 itemId: item.id,
                                 title: item.name,
@@ -506,7 +506,7 @@ class _EpisodeTileState extends State<_EpisodeTile> {
                       episode.userData!.playbackPositionTicks > 0
                   ? episode.userData!.playbackPositionTicks ~/ 10000
                   : 0;
-              Navigator.of(context).push(MaterialPageRoute(
+              Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
                 builder: (_) => PlayerPage(
                   itemId: merged.selectedVersion.id,
                   title: '${episode.episodeLabel} ${episode.name}',

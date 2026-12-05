@@ -5,17 +5,19 @@ import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'error_logger.dart';
 import 'player_engine.dart';
 
 /// 基于 media_kit (libmpv) 的播放器引擎实现。
 ///
 /// 针对 MKV 直放与 iOS / Android / Windows 跨平台场景做了专门调优：
 /// - iOS: VideoToolbox 硬件解码、移动端安全内存缓存上限（防止 Jetsam OOM）
-/// - 全平台: 高码率 MKV 预缓存、HTTP 302 / 断流自动重连、HDR10 色调映射、
-///   MKV 内嵌 ASS/SRT/PGS 字幕字体支持与多声道音频安全混音。
+/// - 全平台: 高码率 MKV 预缓存、HTTP 302 / 断流自动重连、TLS 兼容、
+///   HDR10 色调映射、MKV 内嵌 ASS/SRT/PGS 字幕字体与多声道安全混音。
 class MpvEngine implements PlayerEngine {
   late final mk.Player _player;
   late final VideoController _videoController;
+  late final Future<void> _configReady;
 
   // ── 流控制器 ──────────────────────────────────────────────────
   final StreamController<PlayerState> _stateController =
@@ -45,32 +47,35 @@ class MpvEngine implements PlayerEngine {
   int _currentAudioTrackIndex = -1;
   int _currentSubtitleTrackIndex = -1;
 
-  // 所有流订阅，便于 dispose 时一次性取消
   final List<StreamSubscription> _subscriptions = [];
+
+  static final RegExp _apiKeyPattern = RegExp(
+    r'([?&](?:api_key|ApiKey)=)[^&\s]+',
+    caseSensitive: false,
+  );
+
+  static String _redactUrl(String text) =>
+      text.replaceAllMapped(_apiKeyPattern, (m) => '${m.group(1)}***');
 
   // ── 构造 ──────────────────────────────────────────────────────
 
-  /// 暴露底层 media_kit Player 给 UI
   mk.Player get videoPlayer => _player;
 
-  /// 复用的 media_kit VideoController 实例（供 Video widget 使用）
   VideoController get videoController => _videoController;
 
-  /// 创建 MPV 播放器引擎实例
   MpvEngine({
     bool enableHardwareAcceleration = true,
     double subtitleScale = 1.0,
   }) {
-    // 幂等初始化 media_kit 运行时
     mk.MediaKit.ensureInitialized();
 
     final isMobile = !kIsWeb && (Platform.isIOS || Platform.isAndroid);
-    // 移动端 48MiB 避免 iOS Jetsam 内存杀进程；桌面端 96MiB 支撑 4K/8K 原盘 MKV
     final bufferSizeBytes = isMobile ? 48 * 1024 * 1024 : 96 * 1024 * 1024;
 
     _player = mk.Player(
       configuration: mk.PlayerConfiguration(
         bufferSize: bufferSizeBytes,
+        logLevel: mk.MPVLogLevel.warn,
       ),
     );
 
@@ -81,21 +86,17 @@ class MpvEngine implements PlayerEngine {
       ),
     );
 
-    // 异步注入 libmpv 原生属性（硬解、MKV 预缓存、302 断流重连、HDR/字幕调优）
-    unawaited(
-      _configureNativeMpv(
-        enableHardwareAcceleration: enableHardwareAcceleration,
-        subtitleScale: subtitleScale,
-        isMobile: isMobile,
-      ),
+    // 必须在 open() 前完成全部原生属性配置，避免与流打开产生竞态
+    _configReady = _configureNativeMpv(
+      enableHardwareAcceleration: enableHardwareAcceleration,
+      subtitleScale: subtitleScale,
+      isMobile: isMobile,
     );
 
-    // 监听播放 / 暂停状态
     _subscriptions.add(_player.stream.playing.listen((playing) {
       _updateState(playing: playing);
     }));
 
-    // 监听播放完成
     _subscriptions.add(_player.stream.completed.listen((completed) {
       if (completed) {
         _completionController.add(null);
@@ -104,50 +105,51 @@ class MpvEngine implements PlayerEngine {
       }
     }));
 
-    // 监听播放位置
     _subscriptions.add(_player.stream.position.listen((pos) {
       _position = pos;
       _positionController.add(pos);
     }));
 
-    // 监听媒体时长
     _subscriptions.add(_player.stream.duration.listen((dur) {
       _duration = dur;
       _durationController.add(dur);
     }));
 
-    // 监听缓冲状态
     _subscriptions.add(_player.stream.buffering.listen((buffering) {
       _isBuffering = buffering;
       _bufferingController.add(buffering);
       _updateState(buffering: buffering);
     }));
 
-    // 监听音量变化（media_kit 0-100，我们 0-1）
     _subscriptions.add(_player.stream.volume.listen((vol) {
       _volume = vol / 100.0;
     }));
 
-    // 监听播放速度变化
     _subscriptions.add(_player.stream.rate.listen((rate) {
       _playbackSpeed = rate;
     }));
 
-    // 监听可用轨道列表变化
     _subscriptions.add(_player.stream.tracks.listen((tracks) {
       _updateTracks(tracks);
     }));
 
-    // 监听当前选中轨道变化
     _subscriptions.add(_player.stream.track.listen((track) {
       _updateCurrentTrackIndices(track);
     }));
 
-    // 监听底层 libmpv 错误，避免解封装/网络失败时界面无限转圈
+    _subscriptions.add(_player.stream.log.listen((log) {
+      final level = log.level.toLowerCase();
+      final msg = _redactUrl('[${log.prefix}] ${log.text.trim()}');
+      if (level == 'error' || level == 'fatal' || level == 'warn') {
+        unawaited(ErrorLogger.log('mpv:$level', msg));
+      }
+    }));
+
     _subscriptions.add(_player.stream.error.listen((message) {
-      final trimmed = message.trim();
+      final trimmed = _redactUrl(message.trim());
       if (trimmed.isEmpty) return;
       debugPrint('[MpvEngine] mpv error: $trimmed');
+      unawaited(ErrorLogger.log('mpv:error', trimmed));
       _currentState = PlayerState.error;
       _stateController.add(_currentState);
       _errorController.add(trimmed);
@@ -170,24 +172,27 @@ class MpvEngine implements PlayerEngine {
       }
     }
 
-    // 1. 硬件解码（iOS 自动走 VideoToolbox，Android 走 MediaCodec，Windows 走 D3D11）
+    // 1. 硬件解码（iOS VideoToolbox / Android MediaCodec / Windows D3D11）
     await setProp('hwdec', enableHardwareAcceleration ? 'auto-safe' : 'no');
 
     // 2. MKV 流媒体预缓存与平滑 seek
     await setProp('cache', 'yes');
+    await setProp('force-seekable', 'yes');
     await setProp('demuxer-max-bytes', isMobile ? '80MiB' : '150MiB');
     await setProp('demuxer-max-back-bytes', isMobile ? '24MiB' : '50MiB');
     await setProp('demuxer-readahead-secs', '60');
-    await setProp('cache-pause-wait', '2');
+    await setProp('cache-pause-wait', '1');
 
-    // 3. 网络容错：适配公网 Emby / 302 网盘直链断流自动重连
+    // 3. 网络与 TLS 兼容（修复 Windows libmpv 缺 CA 证书包 / 自签 NAS HTTPS 卡 0% 问题）
+    await setProp('tls-verify', 'no');
+    await setProp('user-agent', 'Aether/1.0.0');
     await setProp('network-timeout', '30');
     await setProp(
       'stream-lavf-o',
       'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
     );
 
-    // 4. MKV 多声道音轨（DTS / TrueHD / AC3 / EAC3）安全下混，防止手机端无声
+    // 4. MKV 多声道音轨（DTS / TrueHD / AC3 / EAC3）安全下混
     await setProp('audio-channels', 'auto-safe');
 
     // 5. MKV 内嵌 ASS / SSA / SRT / PGS 字幕渲染
@@ -195,7 +200,7 @@ class MpvEngine implements PlayerEngine {
     await setProp('sub-auto', 'fuzzy');
     await setProp('sub-scale', subtitleScale.clamp(0.5, 2.5).toStringAsFixed(2));
 
-    // 6. HDR10 色调映射保护（避免 SDR 渲染通道下泛灰，同时关闭高耗能峰值计算）
+    // 6. HDR10 色调映射保护
     await setProp('tone-mapping', 'hable');
     await setProp('hdr-compute-peak', 'no');
   }
@@ -337,7 +342,14 @@ class MpvEngine implements PlayerEngine {
   Future<void> open(String url, {Map<String, String> headers = const {}}) async {
     _currentState = PlayerState.buffering;
     _stateController.add(_currentState);
-    await _player.open(mk.Media(url, httpHeaders: headers));
+    await _configReady;
+    await _player.open(
+      mk.Media(
+        url,
+        httpHeaders: headers.isEmpty ? null : headers,
+      ),
+      play: true,
+    );
   }
 
   @override
