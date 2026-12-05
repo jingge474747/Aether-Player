@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +16,7 @@ import '../services/mpv_engine.dart';
 import '../services/api_client.dart';
 import '../services/player_engine_factory.dart';
 import '../services/playback_strategy.dart';
+import '../services/window_fullscreen_service.dart';
 import '../widgets/player_error_card.dart';
 import '../widgets/quality_selector.dart';
 import '../widgets/video_osd.dart';
@@ -72,6 +75,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   // ── 本地 UI 状态 ──────────────────────────────────────────────
   VideoController? _videoController;
   bool _isInitialized = false;
+  bool _isFullscreen = false;
+  final FocusNode _keyboardFocusNode = FocusNode();
+
+  bool get _isDesktop =>
+      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
 
   // 双击检测
   DateTime? _lastTapTime;
@@ -211,6 +219,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     // 关闭屏幕常亮
     WakelockPlus.disable();
 
+    // 退出播放页时恢复窗口模式，避免主界面停留在全屏状态
+    if (_isFullscreen) {
+      unawaited(WindowFullscreenService.setFullscreen(false));
+    }
+    _keyboardFocusNode.dispose();
+
     // 上报播放停止
     _playerController?.reportStopped();
 
@@ -224,9 +238,49 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     super.dispose();
   }
 
+  // ── 桌面全屏 & 快捷键 ─────────────────────────────────────
+
+  Future<void> _toggleFullscreen() async {
+    if (!WindowFullscreenService.isSupported) return;
+    final next = await WindowFullscreenService.toggleFullscreen();
+    if (mounted) {
+      setState(() => _isFullscreen = next);
+    }
+  }
+
+  void _handleKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space) {
+      _playerController?.togglePlayPause();
+    } else if (key == LogicalKeyboardKey.arrowRight) {
+      _handleDoubleTapForward();
+    } else if (key == LogicalKeyboardKey.arrowLeft) {
+      _handleDoubleTapBackward();
+    } else if (key == LogicalKeyboardKey.arrowUp) {
+      final vol = (_playerController?.currentState.volume ?? 1.0) + 0.1;
+      _playerController?.setVolume(vol.clamp(0.0, 1.0));
+    } else if (key == LogicalKeyboardKey.arrowDown) {
+      final vol = (_playerController?.currentState.volume ?? 1.0) - 0.1;
+      _playerController?.setVolume(vol.clamp(0.0, 1.0));
+    } else if (key == LogicalKeyboardKey.keyF ||
+        key == LogicalKeyboardKey.enter) {
+      _toggleFullscreen();
+    } else if (key == LogicalKeyboardKey.escape) {
+      if (_isFullscreen) {
+        _toggleFullscreen();
+      } else {
+        Navigator.of(context).pop();
+      }
+    }
+  }
+
   // ── 手势处理 ──────────────────────────────────────────────
 
   /// 处理屏幕点击（单击 / 双击）
+  ///
+  /// - 桌面端（Windows 等）：双击画面切换全屏，方向键控制快进/快退
+  /// - 移动端（iOS / Android）：左/右侧双击快退/快进 10 秒，中间双击播放/暂停
   void _onScreenTap(TapUpDetails details) {
     final now = DateTime.now();
     final dx = details.globalPosition.dx;
@@ -239,6 +293,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         now.difference(_lastTapTime!) < const Duration(milliseconds: 300)) {
       // 双击事件
       _lastTapTime = null;
+
+      if (_isDesktop) {
+        _toggleFullscreen();
+        return;
+      }
 
       if (isLeftSide) {
         _handleDoubleTapBackward();
@@ -455,9 +514,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   Widget build(BuildContext context) {
     final state = _playerController?.currentState;
 
-    return Scaffold(
-      backgroundColor: AppColors.deepVoid,
-      body: Stack(
+    return KeyboardListener(
+      focusNode: _keyboardFocusNode,
+      autofocus: true,
+      onKeyEvent: _handleKeyEvent,
+      child: Scaffold(
+        backgroundColor: AppColors.deepVoid,
+        body: Stack(
         fit: StackFit.expand,
         children: [
           // ── 视频渲染 ──
@@ -556,6 +619,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               // 仅在确实取到下一集时才显示按钮，
               // 否则按钮出现却点不动（_playNextEpisode 会因 ID 为空直接返回）
               onSkipNext: _nextEpisodeId.isNotEmpty ? _playNextEpisode : null,
+              isFullscreen: _isFullscreen,
+              onFullscreenToggle:
+                  WindowFullscreenService.isSupported ? _toggleFullscreen : null,
             ),
 
           // ── 错误卡片 ──
@@ -687,6 +753,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               ),
             ),
         ],
+      ),
       ),
     );
   }

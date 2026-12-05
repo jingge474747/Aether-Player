@@ -18,7 +18,7 @@ on:
       build_android:
         description: 'Build Android (APK)'
         type: boolean
-        default: false
+        default: true
 
 jobs:
   # ──────────────────────────────────────────────
@@ -152,14 +152,14 @@ jobs:
           retention-days: 30
 
   # ──────────────────────────────────────────────
-  #  Android 构建（按需触发或合并到 main 时构建）
+  #  Android 构建（Linux runner，默认与 Windows 同步构建，不消耗 macOS 额度）
   # ──────────────────────────────────────────────
   build-android:
     name: Build Android (APK)
     needs: flutter-check
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.build_android == 'true')
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.build_android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -225,6 +225,8 @@ class VideoOsd extends StatelessWidget {
   final ValueChanged<int> onSubtitleTrackSelected;
   final VoidCallback? onQualityPressed;
   final VoidCallback? onSkipNext;
+  final bool isFullscreen;
+  final VoidCallback? onFullscreenToggle;
 
   const VideoOsd({
     super.key,
@@ -241,6 +243,8 @@ class VideoOsd extends StatelessWidget {
     required this.onSubtitleTrackSelected,
     this.onQualityPressed,
     this.onSkipNext,
+    this.isFullscreen = false,
+    this.onFullscreenToggle,
   });
 
   @override
@@ -667,6 +671,20 @@ class VideoOsd extends StatelessWidget {
                   color: Colors.white70, size: 22),
               onPressed: () => _showSettingsSheet(context),
             ),
+
+            // 桌面端全屏切换按钮（双击画面或按 F 也可触发）
+            if (onFullscreenToggle != null)
+              IconButton(
+                tooltip: isFullscreen ? '退出全屏 (Esc / F)' : '全屏 (双击 / F)',
+                icon: Icon(
+                  isFullscreen
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
+                  color: Colors.white70,
+                  size: 24,
+                ),
+                onPressed: onFullscreenToggle,
+              ),
           ],
         ),
       ],
