@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main, dev, 'feat/*']
+    tags: ['ios-*']
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
@@ -53,14 +54,16 @@ jobs:
         run: flutter test
 
   # ──────────────────────────────────────────────
-  #  Windows 构建（默认每次 push 均构建，方便快速验证 UI）
+  #  Windows 构建（默认构建；[ios-only] 提交或 ios-* 标签时跳过）
   # ──────────────────────────────────────────────
   build-windows:
     name: Build Windows (ZIP)
     needs: flutter-check
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      github.event.inputs.build_windows == 'true'
+      !startsWith(github.ref, 'refs/tags/ios-') &&
+      !contains(github.event.head_commit.message, '[ios-only]') &&
+      (github.event_name != 'workflow_dispatch' ||
+       github.event.inputs.build_windows == 'true')
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -102,12 +105,15 @@ jobs:
           retention-days: 30
 
   # ──────────────────────────────────────────────
-  #  iOS 构建（按需触发或合并到 main 时构建，节省 macOS 额度）
+  #  iOS 构建（按需触发：[ios-only]/[build-ios]、ios-* 标签、手动或 main）
   # ──────────────────────────────────────────────
   build-ios:
     name: Build iOS (IPA)
     needs: flutter-check
     if: >-
+      startsWith(github.ref, 'refs/tags/ios-') ||
+      contains(github.event.head_commit.message, '[ios-only]') ||
+      contains(github.event.head_commit.message, '[build-ios]') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.build_ios == 'true')
     runs-on: macos-latest
@@ -152,14 +158,16 @@ jobs:
           retention-days: 30
 
   # ──────────────────────────────────────────────
-  #  Android 构建（Linux runner，默认与 Windows 同步构建，不消耗 macOS 额度）
+  #  Android 构建（默认构建；[ios-only] 提交或 ios-* 标签时跳过）
   # ──────────────────────────────────────────────
   build-android:
     name: Build Android (APK)
     needs: flutter-check
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      github.event.inputs.build_android == 'true'
+      !startsWith(github.ref, 'refs/tags/ios-') &&
+      !contains(github.event.head_commit.message, '[ios-only]') &&
+      (github.event_name != 'workflow_dispatch' ||
+       github.event.inputs.build_android == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
