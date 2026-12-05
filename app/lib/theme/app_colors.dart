@@ -27,6 +27,21 @@ class AppColors {
   static const Color plasmaPink = Color(0xFFEC4899);
 
   // ══════════════════════════════════════════════════
+  //  V4 — 明日方舟·孤星 (Lone Trail) 未来复古宇航色板
+  // ══════════════════════════════════════════════════
+  static const Color loneObsidian = Color(0xFF0F1116);
+  static const Color lonePanel = Color(0xFF15181F);
+  static const Color lonePanelElevated = Color(0xFF1D212B);
+  static const Color loneOrange = Color(0xFFE85D2A);
+  static const Color loneOrangeDeep = Color(0xFFC84317);
+  static const Color loneTeal = Color(0xFF38B2AC);
+  static const Color loneGold = Color(0xFFE3B866);
+  static const Color loneCrimson = Color(0xFF9B2C38);
+  static const Color loneAstralCyan = Color(0xFF6BC5E8);
+  static const Color loneIvory = Color(0xFFEDE8DF);
+  static const Color loneHairline = Color(0x1EFFFFFF);
+
+  // ══════════════════════════════════════════════════
   //  V2 — 文字
   // ══════════════════════════════════════════════════
   static const Color textPrimary = Color(0xFFF0F4F8);

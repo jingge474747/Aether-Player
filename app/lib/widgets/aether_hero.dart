@@ -133,14 +133,23 @@ class AetherHero extends StatelessWidget {
 
     return GestureDetector(
       onTap: onTap,
-      child: SizedBox(
+      child: Container(
         height: height,
         width: double.infinity,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: AppColors.lonePanel,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: AppColors.loneHairline,
+            width: 1,
+          ),
+        ),
         child: Stack(
           fit: StackFit.expand,
           children: [
             // ── 背景图 ──
-            if (imageUrl != null)
+            if (imageUrl != null && imageUrl!.isNotEmpty)
               Image.network(
                 imageUrl!,
                 fit: BoxFit.cover,
@@ -206,18 +215,18 @@ class AetherHero extends StatelessWidget {
                 ),
               ),
 
-            // ── 微光边框 (底部) ──
+            // ── 底部极细微光边 ──
             Positioned(
               bottom: 0,
               left: 0,
               right: 0,
               child: Container(
                 height: 1,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   gradient: LinearGradient(
                     colors: [
                       Colors.transparent,
-                      AppColors.celestialCyan,
+                      AppColors.loneOrange.withValues(alpha: 0.45),
                       Colors.transparent,
                     ],
                   ),

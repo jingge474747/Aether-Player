@@ -13,6 +13,7 @@ import '../utils/media_navigation.dart';
 import '../widgets/aether_card.dart';
 import '../widgets/aether_button.dart';
 import '../widgets/aether_hero.dart';
+import '../widgets/lonetrail_chrome.dart';
 import '../widgets/media_card.dart';
 import '../widgets/scroll_arrows.dart';
 import '../widgets/aether_page_route.dart';
@@ -64,99 +65,97 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     final token = authState.authResult?.token;
     final pad = AetherBreakpoints.pagePadding(context);
 
+    final isCompact = MediaQuery.sizeOf(context).width < 720;
+
     return Stack(
       children: [
-        // ── 双层径向渐变光晕背景 ──
-        Positioned.fill(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(-0.6, -0.4),
-                radius: 0.8,
-                colors: [
-                  AppColors.celestialCyan.withValues(alpha: 0.04),
-                  Colors.transparent,
-                ],
-              ),
-            ),
-          ),
-        ),
-        Positioned.fill(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(0.7, 0.3),
-                radius: 0.9,
-                colors: [
-                  AppColors.novaPurple.withValues(alpha: 0.03),
-                  Colors.transparent,
-                ],
-              ),
-            ),
-          ),
-        ),
+        // ── 孤星深空同心星轨与 `+` 十字校准刻度背景 ──
+        const Positioned.fill(child: OrbitalGridBackground()),
         // ── 主内容 ──
         CustomScrollView(
           slivers: [
-            // ── App Bar ──
-            SliverAppBar(
-              floating: true,
-              backgroundColor: AppColors.deepVoid,
-              surfaceTintColor: Colors.transparent,
-              title: Row(
-                children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      gradient: AppColors.accentGradient,
-                      borderRadius: BorderRadius.circular(8),
+            // ── 移动端保留顶部 App Bar；桌面端左侧已有 AETHER / TERMINAL 铭牌，不再重复 ──
+            if (isCompact)
+              SliverAppBar(
+                floating: true,
+                backgroundColor: AppColors.lonePanel,
+                surfaceTintColor: Colors.transparent,
+                title: Row(
+                  children: const [
+                    OrbitalRingLogo(size: 30),
+                    SizedBox(width: 8),
+                    Text(
+                      'AETHER',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 2.4,
+                        color: AppColors.loneIvory,
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.play_arrow_rounded,
-                      color: AppColors.deepVoid,
-                      size: 20,
-                    ),
+                  ],
+                ),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.search_rounded, color: AppColors.textSecondary),
+                    onPressed: () => _showSearchOverlay(context),
                   ),
-                  const SizedBox(width: 10),
-                  const Text(
-                    'AETHER',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 3,
-                      color: AppColors.textPrimary,
-                    ),
+                  IconButton(
+                    icon: const Icon(Icons.refresh_rounded, color: AppColors.textSecondary),
+                    onPressed: () => ref.read(homeProvider.notifier).loadAll(),
                   ),
                 ],
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.search_rounded, color: AppColors.textSecondary),
-                  onPressed: () => _showSearchOverlay(context),
+                bottom: const PreferredSize(
+                  preferredSize: Size.fromHeight(2),
+                  child: LoneTrailSpectrumBar(height: 2),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.refresh_rounded, color: AppColors.textSecondary),
-                  onPressed: () => ref.read(homeProvider.notifier).loadAll(),
-                ),
-              ],
-            ),
-
-            // ── Welcome ──
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(pad, 8, pad, 20),
-                child: Text(
-                  t.home.welcome(name: userName),
-                  style: const TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
-                    letterSpacing: -0.3,
+              )
+            else
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(pad, 18, pad, 12),
+                  child: Row(
+                    children: [
+                      Text(
+                        t.home.welcome(name: userName),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontFamily: 'DM Mono',
+                          letterSpacing: 1.0,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(
+                          Icons.refresh_rounded,
+                          size: 18,
+                          color: AppColors.textSecondary,
+                        ),
+                        tooltip: '刷新媒体库',
+                        onPressed: () => ref.read(homeProvider.notifier).loadAll(),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ),
+
+            // ── 移动端 Welcome ──
+            if (isCompact)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(pad, 12, pad, 16),
+                  child: Text(
+                    t.home.welcome(name: userName),
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.loneIvory,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                ),
+              ),
 
             // ── Loading ──
             if (homeState.isLoading && homeState.resumeItems.isEmpty)
@@ -165,7 +164,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                   height: 200,
                   child: Center(
                     child: CircularProgressIndicator(
-                      color: AppColors.celestialCyan,
+                      color: AppColors.loneOrange,
                       strokeWidth: 2,
                     ),
                   ),
@@ -200,15 +199,21 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                                   ? '${item.episodeLabel} · ${item.overview}'
                                   : item.overview,
                               tags: [
-                                if (item.isEpisode) '剧集',
-                                if (item.isMovie) '电影',
+                                if (item.isEpisode) 'SERIES',
+                                if (item.isMovie) 'MOVIE',
                                 if (item.productionYear > 0) '${item.productionYear}',
+                                'DIRECT PLAY',
                               ],
                               rating: item.communityRating,
-                              primaryAction: AetherButton.primary(
-                                label: '继续播放',
+                              primaryAction: LoneTrailChamferButton(
+                                label: 'PLAY',
                                 icon: Icons.play_arrow_rounded,
-                                compact: true,
+                                filled: true,
+                                onPressed: () => openMediaItem(context, item),
+                              ),
+                              secondaryAction: LoneTrailChamferButton(
+                                label: 'INFO',
+                                filled: false,
                                 onPressed: () => openMediaItem(context, item),
                               ),
                               onTap: () => openMediaItem(context, item),
@@ -228,13 +233,13 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                             (index) => AnimatedContainer(
                               duration: const Duration(milliseconds: 300),
                               margin: const EdgeInsets.symmetric(horizontal: 3),
-                              width: _currentPage == index ? 16 : 6,
-                              height: 6,
+                              width: _currentPage == index ? 20 : 6,
+                              height: 4,
                               decoration: BoxDecoration(
                                 color: _currentPage == index
-                                    ? AppColors.celestialCyan
+                                    ? AppColors.loneOrange
                                     : AppColors.textTertiary.withValues(alpha: 0.4),
-                                borderRadius: BorderRadius.circular(3),
+                                borderRadius: BorderRadius.circular(2),
                               ),
                             ),
                           ),

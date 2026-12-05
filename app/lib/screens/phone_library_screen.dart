@@ -132,7 +132,7 @@ class _PhoneLibraryScreenState extends ConsumerState<PhoneLibraryScreen> {
       onTap: () {
         Navigator.of(context).push(
           AetherPageRoute(
-            page: _LibraryContentPage(
+            page: LibraryContentPage(
               lib: lib,
               serverUrl: _serverUrl,
               token: _token,
@@ -218,21 +218,21 @@ enum _LibrarySort {
   final String sortOrder;
 }
 
-class _LibraryContentPage extends ConsumerStatefulWidget {
+class LibraryContentPage extends ConsumerStatefulWidget {
   final MediaFolder lib;
 
   /// 远端 Emby 地址（用于图片请求头）；为空时回退到存储读取
   final String? serverUrl;
   final String? token;
 
-  const _LibraryContentPage({required this.lib, this.serverUrl, this.token});
+  const LibraryContentPage({super.key, required this.lib, this.serverUrl, this.token});
 
   @override
-  ConsumerState<_LibraryContentPage> createState() =>
+  ConsumerState<LibraryContentPage> createState() =>
       _LibraryContentPageState();
 }
 
-class _LibraryContentPageState extends ConsumerState<_LibraryContentPage> {
+class _LibraryContentPageState extends ConsumerState<LibraryContentPage> {
   /// 内容页自行拉取数据，而非复用首页那份上限 15 条的快照：
   /// 在 15 条上做筛选与排序会让用户误以为在操作整个媒体库
   static const int _pageLimit = 200;

@@ -98,13 +98,13 @@ class _MediaCardState extends State<MediaCard>
                   offset: const Offset(0, 12),
                 ),
                 BoxShadow(
-                  color: AppColors.celestialCyan.withValues(alpha: 0.15),
+                  color: AppColors.loneOrange.withValues(alpha: 0.16),
                   blurRadius: 0,
                   spreadRadius: 1,
                 ),
                 BoxShadow(
-                  color: AppColors.celestialCyan.withValues(alpha: 0.08),
-                  blurRadius: 20,
+                  color: AppColors.loneOrange.withValues(alpha: 0.08),
+                  blurRadius: 18,
                 ),
               ],
             ],
@@ -112,13 +112,13 @@ class _MediaCardState extends State<MediaCard>
           child: Card(
             clipBehavior: Clip.antiAlias,
             margin: EdgeInsets.zero,
-            color: AppColors.nebulaDark,
+            color: AppColors.lonePanel,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppColors.radiusMd),
+              borderRadius: BorderRadius.circular(6),
               side: BorderSide(
                 color: _isHovered
-                    ? AppColors.celestialCyan.withValues(alpha: 0.35)
-                    : AppColors.borderSubtle,
+                    ? AppColors.loneOrange.withValues(alpha: 0.55)
+                    : AppColors.loneHairline,
                 width: 1,
               ),
             ),

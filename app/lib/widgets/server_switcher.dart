@@ -10,7 +10,14 @@ import '../widgets/aether_page_route.dart';
 ///
 /// 使用 PopupMenuButton 实现可靠的下拉菜单
 class ServerSwitcher extends ConsumerWidget {
-  const ServerSwitcher({super.key});
+  final Widget? child;
+  final Offset offset;
+
+  const ServerSwitcher({
+    super.key,
+    this.child,
+    this.offset = const Offset(48, 0),
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -19,7 +26,7 @@ class ServerSwitcher extends ConsumerWidget {
     final initial = serverName.isNotEmpty ? serverName[0].toUpperCase() : '?';
 
     return PopupMenuButton<String>(
-      offset: const Offset(48, 0),
+      offset: offset,
       onSelected: (value) {
         if (value == 'add_account') {
           Navigator.of(context).push(
@@ -210,32 +217,33 @@ class ServerSwitcher extends ConsumerWidget {
           ),
         ];
       },
-      child: Tooltip(
-        message: '服务器与账号',
-        waitDuration: const Duration(milliseconds: 400),
-        child: Container(
-          width: 36,
-          height: 36,
-          decoration: const BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: LinearGradient(
-              colors: [AppColors.celestialCyan, AppColors.novaPurple],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-          child: Center(
-            child: Text(
-              initial,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
+      child: child ??
+          Tooltip(
+            message: '服务器与账号',
+            waitDuration: const Duration(milliseconds: 400),
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  colors: [AppColors.loneOrange, AppColors.loneGold],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+              ),
+              child: Center(
+                child: Text(
+                  initial,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
     );
   }
 }
