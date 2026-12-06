@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../i18n/strings.g.dart';
 import '../providers/auth_provider.dart';
+import '../providers/home_provider.dart';
 import '../providers/saved_servers_provider.dart';
 import '../providers/locale_provider.dart';
 import '../providers/settings_provider.dart';
@@ -37,6 +38,9 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
   void initState() {
     super.initState();
     _loadSettings();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(savedServersProvider.notifier).load();
+    });
   }
 
   Future<void> _loadSettings() async {
@@ -434,13 +438,29 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                   trailing: isCurrent ? const AetherBadge.dot() : null,
                   onTap: isCurrent
                       ? null
-                      : () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('功能开发中'),
-                              duration: Duration(seconds: 1),
-                            ),
-                          );
+                      : () async {
+                          final messenger = ScaffoldMessenger.maybeOf(context);
+                          final ok = await ref
+                              .read(authProvider.notifier)
+                              .loginFromSaved(server);
+                          if (ok) {
+                            await ref.read(homeProvider.notifier).loadAll();
+                            messenger?.showSnackBar(
+                              SnackBar(
+                                content: Text('已切换到 ${server.serverName}'),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          } else {
+                            final err =
+                                ref.read(authProvider).error ?? '切换服务器失败';
+                            messenger?.showSnackBar(
+                              SnackBar(
+                                content: Text(err),
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          }
                         },
                 );
               }),
@@ -449,7 +469,9 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                 label: '添加服务器',
                 onTap: () {
                   Navigator.of(context).push(
-                    AetherPageRoute(page: const ServerSelectionScreen()),
+                    AetherPageRoute(
+                      page: const ServerSelectionScreen(autoLogin: false),
+                    ),
                   );
                 },
               ),
@@ -471,7 +493,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               _SettingsTile(
                 icon: Icons.code_rounded,
                 label: '架构',
-                value: 'Flutter + Go + MPV',
+                value: 'Flutter + MPV (Direct Emby)',
               ),
             ],
           ),

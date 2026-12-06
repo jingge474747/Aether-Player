@@ -13,7 +13,13 @@ import '../widgets/aether_page_route.dart';
 import 'shell_screen.dart';
 
 class ServerSelectionScreen extends ConsumerStatefulWidget {
-  const ServerSelectionScreen({super.key});
+  /// 为 false 时跳过自动登录（如从设置页/切换器主动打开以添加或切换服务器）
+  final bool autoLogin;
+
+  const ServerSelectionScreen({
+    super.key,
+    this.autoLogin = true,
+  });
 
   @override
   ConsumerState<ServerSelectionScreen> createState() =>
@@ -33,7 +39,9 @@ class _ServerSelectionScreenState extends ConsumerState<ServerSelectionScreen>
     )..repeat();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(savedServersProvider.notifier).load();
-      _tryAutoLogin();
+      if (widget.autoLogin) {
+        _tryAutoLogin();
+      }
     });
   }
 
@@ -55,8 +63,9 @@ class _ServerSelectionScreenState extends ConsumerState<ServerSelectionScreen>
   Future<void> _loginToServer(dynamic server) async {
     final success = await ref.read(authProvider.notifier).loginFromSaved(server);
     if (success && mounted) {
-      Navigator.of(context).pushReplacement(
+      Navigator.of(context).pushAndRemoveUntil(
         AetherPageRoute(page: const ShellScreen()),
+        (route) => false,
       );
     }
   }

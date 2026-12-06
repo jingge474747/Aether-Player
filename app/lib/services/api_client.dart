@@ -683,6 +683,7 @@ class ApiClient {
     String itemId, {
     int? maxBitrate,
     int? maxHeight,
+    String? mediaSourceId,
     required String serverUrl,
     required String token,
   }) async {
@@ -693,6 +694,9 @@ class ApiClient {
       'AudioCodec': 'aac',
       'MaxStreamingBitrate': '${maxBitrate ?? 20000000}',
     };
+    if (mediaSourceId != null && mediaSourceId.isNotEmpty) {
+      params['MediaSourceId'] = mediaSourceId;
+    }
     if (maxHeight != null && maxHeight > 0) {
       params['MaxHeight'] = '$maxHeight';
     }

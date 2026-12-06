@@ -94,24 +94,18 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
 
   MediaItem get _item => widget.item;
 
+  MediaSource? get _primarySource {
+    final sources = _streamInfo?.mediaSources;
+    if (sources == null || sources.isEmpty) return null;
+    final idx = _selectedSourceIndex.clamp(0, sources.length - 1);
+    return sources[idx];
+  }
+
   List<MediaStream> get _audioStreams =>
-      _streamInfo?.mediaSources
-          .expand((s) => s.mediaStreams)
-          .where((s) => s.isAudio)
-          .toList() ??
-      [];
+      _primarySource?.mediaStreams.where((s) => s.isAudio).toList() ?? [];
 
   List<MediaStream> get _subtitleStreams =>
-      _streamInfo?.mediaSources
-          .expand((s) => s.mediaStreams)
-          .where((s) => s.isSubtitle)
-          .toList() ??
-      [];
-
-  MediaSource? get _primarySource =>
-      _streamInfo?.mediaSources.isNotEmpty == true
-          ? _streamInfo!.mediaSources.first
-          : null;
+      _primarySource?.mediaStreams.where((s) => s.isSubtitle).toList() ?? [];
 
   String _formatSize(int bytes) {
     if (bytes < 1024) return '$bytes B';
@@ -140,6 +134,7 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
         itemId: _item.id,
         title: _item.name,
         startAtMs: startAtMs,
+        mediaSourceId: _primarySource?.id,
         audioTrackIndex: _selectedAudioIndex,
         subtitleTrackIndex: _selectedSubtitleIndex,
         // 自动播放下一集所需；为空时传 null 以跳过无意义的剧集查询
@@ -861,8 +856,14 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
             AetherDropdown(
               label: '媒体源',
               options: sourceOptions,
-              selectedIndex: _selectedSourceIndex,
-              onChanged: (i) => setState(() => _selectedSourceIndex = i),
+              selectedIndex:
+                  _selectedSourceIndex.clamp(0, sourceOptions.length - 1),
+              onChanged: (i) => setState(() {
+                _selectedSourceIndex = i;
+                // 切换媒体源后重置音轨与字幕索引，避免沿用旧源的越界索引
+                _selectedAudioIndex = null;
+                _selectedSubtitleIndex = null;
+              }),
             ),
           const SizedBox(height: 18),
 
@@ -871,7 +872,8 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
             AetherDropdown(
               label: '音频',
               options: audioOptions,
-              selectedIndex: _selectedAudioIndex ?? 0,
+              selectedIndex:
+                  (_selectedAudioIndex ?? 0).clamp(0, audioOptions.length - 1),
               onChanged: (i) => setState(() => _selectedAudioIndex = i),
             ),
           const SizedBox(height: 18),
@@ -881,7 +883,8 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
             AetherDropdown(
               label: '字幕',
               options: subtitleOptions,
-              selectedIndex: _selectedSubtitleIndex ?? 0,
+              selectedIndex: (_selectedSubtitleIndex ?? 0)
+                  .clamp(0, subtitleOptions.length - 1),
               onChanged: (i) => setState(() => _selectedSubtitleIndex = i),
             ),
           const SizedBox(height: 22),

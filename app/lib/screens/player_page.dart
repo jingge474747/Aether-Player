@@ -45,6 +45,9 @@ class PlayerPage extends ConsumerStatefulWidget {
   /// 起始播放位置（毫秒），用于恢复播放
   final int startAtMs;
 
+  /// 预选媒体源 ID（多版本影片/剧集时指定播放源）
+  final String? mediaSourceId;
+
   /// 预选音频轨道索引（在流加载后自动应用）
   final int? audioTrackIndex;
 
@@ -61,6 +64,7 @@ class PlayerPage extends ConsumerStatefulWidget {
     required this.itemId,
     required this.title,
     this.startAtMs = 0,
+    this.mediaSourceId,
     this.audioTrackIndex,
     this.subtitleTrackIndex,
     this.seriesId,
@@ -177,6 +181,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         widget.itemId,
         title: widget.title,
         startAtMs: widget.startAtMs,
+        mediaSourceId: widget.mediaSourceId,
       );
 
       // 应用预选的音频/字幕轨道（在流加载完成后）。
@@ -369,11 +374,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final options = QualitySelector.fromMediaSource(mediaSource);
     if (options.isEmpty) return;
 
-    // 根据当前播放模式确定选中项
+    // 根据当前播放模式与目标分辨率确定选中项
     final currentState = controller.currentState;
     QualityOption? current;
     if (currentState.currentPlayMode == PlayMode.transcode) {
-      current = options.where((o) => o.mode == PlayMode.transcode).firstOrNull;
+      current = options
+              .where(
+                (o) =>
+                    o.mode == PlayMode.transcode &&
+                    o.maxHeight == currentState.selectedMaxHeight &&
+                    o.maxBitrate == currentState.selectedMaxBitrate,
+              )
+              .firstOrNull ??
+          options.where((o) => o.mode == PlayMode.transcode).firstOrNull;
     } else {
       current = options.where((o) => o.mode == PlayMode.directPlay).firstOrNull;
     }
@@ -615,6 +628,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                   _playerController?.selectAudioTrack(i),
               onSubtitleTrackSelected: (i) =>
                   _playerController?.selectSubtitleTrack(i),
+              onMediaSourceSelected: (sourceId) =>
+                  _playerController?.switchMediaSource(sourceId),
               onQualityPressed: () => _showQualitySelector(context),
               // 仅在确实取到下一集时才显示按钮，
               // 否则按钮出现却点不动（_playNextEpisode 会因 ID 为空直接返回）
@@ -632,32 +647,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                 onRetry: () => _playerController?.retry(),
                 onSwitchQuality: () => _showQualitySelector(context),
                 onBack: () => Navigator.of(context).pop(),
-              ),
-            ),
-
-          // ── 播放模式标签 ──
-          if (state != null && state.currentPlayMode != null)
-            Positioned(
-              top: 16,
-              right: 16,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: state.currentPlayMode == PlayMode.directPlay
-                      ? Colors.green.withValues(alpha: 0.7)
-                      : Colors.orange.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  state.currentPlayMode == PlayMode.directPlay
-                      ? 'Direct Play'
-                      : 'Transcode',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
               ),
             ),
 

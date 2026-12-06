@@ -61,6 +61,9 @@ class PlayerUiState {
   /// 当前播放的媒体源 ID
   final String? mediaSourceId;
 
+  /// 当前媒体项的所有可用媒体源（用于播放器内切换版本/源）
+  final List<MediaSourceInfo> mediaSources;
+
   /// 当前正在播放的媒体项 ID
   final String? itemId;
 
@@ -75,6 +78,12 @@ class PlayerUiState {
 
   /// 播放模式原因
   final String? playModeReason;
+
+  /// 当前手动选择的转码最大高度（直连时为 null）
+  final int? selectedMaxHeight;
+
+  /// 当前手动选择的转码最大码率（直连时为 null）
+  final int? selectedMaxBitrate;
 
   /// 已缓冲到的位置；null 表示当前引擎不上报，进度条应省略缓冲段
   final Duration? bufferedPosition;
@@ -99,11 +108,14 @@ class PlayerUiState {
     this.streamUrl,
     this.playSessionId,
     this.mediaSourceId,
+    this.mediaSources = const [],
     this.itemId,
     this.speedOptions = const [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0],
     this.isSeeking = false,
     this.currentPlayMode,
     this.playModeReason,
+    this.selectedMaxHeight,
+    this.selectedMaxBitrate,
     this.bufferedPosition,
     this.bufferingPercent,
   });
@@ -143,11 +155,14 @@ class PlayerUiState {
     String? streamUrl,
     String? playSessionId,
     String? mediaSourceId,
+    List<MediaSourceInfo>? mediaSources,
     String? itemId,
     List<double>? speedOptions,
     bool? isSeeking,
     PlayMode? currentPlayMode,
     String? playModeReason,
+    Object? selectedMaxHeight = _unset,
+    Object? selectedMaxBitrate = _unset,
     Object? bufferedPosition = _unset,
     Object? bufferingPercent = _unset,
   }) {
@@ -170,11 +185,18 @@ class PlayerUiState {
       streamUrl: streamUrl ?? this.streamUrl,
       playSessionId: playSessionId ?? this.playSessionId,
       mediaSourceId: mediaSourceId ?? this.mediaSourceId,
+      mediaSources: mediaSources ?? this.mediaSources,
       itemId: itemId ?? this.itemId,
       speedOptions: speedOptions ?? this.speedOptions,
       isSeeking: isSeeking ?? this.isSeeking,
       currentPlayMode: currentPlayMode ?? this.currentPlayMode,
       playModeReason: playModeReason ?? this.playModeReason,
+      selectedMaxHeight: identical(selectedMaxHeight, _unset)
+          ? this.selectedMaxHeight
+          : selectedMaxHeight as int?,
+      selectedMaxBitrate: identical(selectedMaxBitrate, _unset)
+          ? this.selectedMaxBitrate
+          : selectedMaxBitrate as int?,
       bufferedPosition: identical(bufferedPosition, _unset)
           ? this.bufferedPosition
           : bufferedPosition as Duration?,
@@ -386,11 +408,25 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   //  加载与播放
   // ══════════════════════════════════════════════════════════
 
+  /// 按 [requestedId] 选择目标媒体源，未指定或未命中时回退到第一个可用源。
+  MediaSourceInfo? _selectMediaSource(
+    List<MediaSourceInfo> sources,
+    String? requestedId,
+  ) {
+    if (sources.isEmpty) return null;
+    if (requestedId != null && requestedId.isNotEmpty) {
+      for (final source in sources) {
+        if (source.id == requestedId) return source;
+      }
+    }
+    return sources.first;
+  }
+
   /// 加载媒体并开始播放
   ///
   /// 流程：
   /// 1. 从 Emby 服务器获取播放信息
-  /// 2. 获取流 URL
+  /// 2. 选中指定（或默认首个）媒体源并解析流 URL
   /// 3. 打开播放器并开始播放
   /// 4. 如有起始位置则 seek
   /// 5. 上报播放开始
@@ -399,12 +435,15 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     String itemId, {
     String title = '',
     int startAtMs = 0,
+    String? mediaSourceId,
   }) async {
     try {
       state = state.copyWith(
         error: null,
         title: title,
         itemId: itemId,
+        selectedMaxHeight: null,
+        selectedMaxBitrate: null,
       );
 
       // ── 第 1 步：获取完整播放信息 ──
@@ -415,13 +454,14 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         userId: userId,
       );
 
-      final mediaSourceId = playbackInfo.mediaSources.isNotEmpty
-          ? playbackInfo.mediaSources.first.id
-          : '';
+      final selectedSource =
+          _selectMediaSource(playbackInfo.mediaSources, mediaSourceId);
+      final resolvedMediaSourceId = selectedSource?.id ?? '';
       final playSessionId = playbackInfo.playSessionId;
 
       state = state.copyWith(
-        mediaSourceId: mediaSourceId,
+        mediaSourceId: resolvedMediaSourceId,
+        mediaSources: playbackInfo.mediaSources,
         playSessionId: playSessionId,
       );
 
@@ -431,19 +471,21 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       String? playModeReason;
 
       try {
-        final mediaSource = playbackInfo.mediaSources.first;
-        _currentMediaSource = mediaSource;
+        if (selectedSource == null) {
+          throw StateError('No media sources returned for item $itemId');
+        }
+        _currentMediaSource = selectedSource;
         // 元数据时长是权威值，先写入 state，
         // 避免 UI 在引擎上报前先显示 0:00 再跳变
-        _metadataDuration = mediaSource.runTime;
+        _metadataDuration = selectedSource.runTime;
         if (_metadataDuration != null) {
           state = state.copyWith(duration: _metadataDuration!);
         }
         // 收集外挂字幕：转码流不携带文本字幕时需要靠它们
-        _externalSubtitles = mediaSource.mediaStreams
+        _externalSubtitles = selectedSource.mediaStreams
             .where((s) => s.isSubtitle && s.deliveryUrl.isNotEmpty)
             .toList();
-        final decision = PlaybackStrategy.auto(mediaSource);
+        final decision = PlaybackStrategy.auto(selectedSource);
         streamUrl = ApiClient.resolveEmbyUrl(
           serverUrl,
           decision.streamUrl,
@@ -459,7 +501,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           token: token,
           itemId: itemId,
           container: fallbackContainer.isNotEmpty ? fallbackContainer : 'mkv',
-          mediaSourceId: mediaSourceId,
+          mediaSourceId: resolvedMediaSourceId,
         );
         playMode = PlayMode.directPlay;
         playModeReason = 'Fallback: direct play';
@@ -504,12 +546,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         serverUrl: serverUrl,
         token: token,
         itemId: itemId,
-        mediaSourceId: mediaSourceId,
+        mediaSourceId: resolvedMediaSourceId,
         playSessionId: playSessionId,
       );
 
       // ── 第 6 步：启动进度上报 ──
-      _startProgressReporting(itemId, mediaSourceId, playSessionId);
+      _startProgressReporting(itemId, resolvedMediaSourceId, playSessionId);
 
       // 同步轨道信息
       _syncTracks();
@@ -522,6 +564,79 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     }
   }
 
+  /// 切换媒体源（如同一影片的不同版本/清晰度文件），并保留当前播放进度
+  Future<void> switchMediaSource(String mediaSourceId) async {
+    final itemId = state.itemId;
+    if (itemId == null || mediaSourceId.isEmpty) return;
+    if (mediaSourceId == state.mediaSourceId) return;
+
+    MediaSourceInfo? targetSource;
+    for (final s in state.mediaSources) {
+      if (s.id == mediaSourceId) {
+        targetSource = s;
+        break;
+      }
+    }
+    if (targetSource == null) return;
+
+    final currentPosition = state.position;
+    _currentMediaSource = targetSource;
+    _metadataDuration = targetSource.runTime;
+    _externalSubtitles = targetSource.mediaStreams
+        .where((s) => s.isSubtitle && s.deliveryUrl.isNotEmpty)
+        .toList();
+
+    String streamUrl;
+    PlayMode playMode;
+    String playModeReason;
+
+    try {
+      final decision = PlaybackStrategy.auto(targetSource);
+      streamUrl = ApiClient.resolveEmbyUrl(
+        serverUrl,
+        decision.streamUrl,
+        token: token,
+      );
+      playMode = decision.mode;
+      playModeReason = decision.reason;
+    } catch (_) {
+      final fallbackContainer = targetSource.container;
+      streamUrl = await _api.getVideoStreamUrl(
+        serverUrl: serverUrl,
+        token: token,
+        itemId: itemId,
+        container: fallbackContainer.isNotEmpty ? fallbackContainer : 'mkv',
+        mediaSourceId: targetSource.id,
+      );
+      playMode = PlayMode.directPlay;
+      playModeReason = 'Fallback: direct play';
+    }
+
+    if (!mounted) return;
+    _directPlayUrl = playMode == PlayMode.directPlay ? streamUrl : null;
+
+    state = state.copyWith(
+      mediaSourceId: targetSource.id,
+      streamUrl: streamUrl,
+      currentPlayMode: playMode,
+      playModeReason: playModeReason,
+      selectedMaxHeight: null,
+      selectedMaxBitrate: null,
+      duration: _metadataDuration ?? state.duration,
+    );
+
+    await _reopenStream(streamUrl, resumeAt: currentPosition);
+    if (!mounted) return;
+
+    _startProgressReporting(
+      itemId,
+      targetSource.id,
+      state.playSessionId ?? '',
+    );
+    _syncTracks();
+    _resetControlsHideTimer();
+  }
+
   /// 切换画质
   Future<void> switchQuality({
     required String itemId,
@@ -530,6 +645,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     int? maxHeight,
   }) async {
     final currentPosition = state.position;
+    final activeMediaSourceId = state.mediaSourceId;
 
     String streamUrl;
     if (mode == PlayMode.transcode && maxBitrate != null) {
@@ -537,6 +653,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         itemId,
         maxBitrate: maxBitrate,
         maxHeight: maxHeight,
+        mediaSourceId: activeMediaSourceId,
         serverUrl: serverUrl,
         token: token,
       );
@@ -548,7 +665,11 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       // 这正是"直接播放有问题"的成因
       final authoritative = _currentMediaSource?.directStreamUrl ?? '';
       if (authoritative.isNotEmpty) {
-        _directPlayUrl ??= authoritative;
+        _directPlayUrl ??= ApiClient.resolveEmbyUrl(
+          serverUrl,
+          authoritative,
+          token: token,
+        );
       } else {
         final container = _currentMediaSource?.container ?? '';
         _directPlayUrl ??= await _api.getVideoStreamUrl(
@@ -556,7 +677,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           token: token,
           itemId: itemId,
           // 用媒体源的真实容器，而非写死的 mp4
-          container: container.isNotEmpty ? container : 'mp4',
+          container: container.isNotEmpty ? container : 'mkv',
+          mediaSourceId: activeMediaSourceId,
         );
       }
       streamUrl = _directPlayUrl!;
@@ -573,15 +695,20 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     if (!mounted) return;
 
     state = state.copyWith(
+      streamUrl: streamUrl,
       currentPlayMode: mode,
-      playModeReason: mode == PlayMode.transcode ? '画质: ${maxHeight ?? "auto"}p' : 'Direct Play',
+      playModeReason: mode == PlayMode.transcode
+          ? '画质: ${maxHeight ?? "auto"}p'
+          : 'Direct Play',
+      selectedMaxHeight: mode == PlayMode.transcode ? maxHeight : null,
+      selectedMaxBitrate: mode == PlayMode.transcode ? maxBitrate : null,
     );
   }
 
   /// 以当前进度重新打开指定流地址。
   ///
-  /// 切画质与失败重试共用：两者都是「停引擎 → 换地址重开 → 回到原位置」，
-  /// 分写两份很容易只修一处（例如漏掉 seek，或漏掉清除上一次的错误）。
+  /// 切画质、切媒体源与失败重试共用：都是「停引擎 → 换地址重开 → 回到原位置」，
+  /// 分写多份很容易只修一处（例如漏掉 seek，或漏掉清除上一次的错误）。
   Future<void> _reopenStream(
     String streamUrl, {
     Duration resumeAt = Duration.zero,
@@ -601,9 +728,17 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       );
 
       if (resumeAt.inMilliseconds > 0) {
-        // open 刚返回时引擎尚未就绪，立刻 seek 会被忽略
-        await Future.delayed(const Duration(milliseconds: 500));
-        await _engine.seek(resumeAt);
+        // open 刚返回时引擎尚未就绪，等待时长事件或兜底延时后再 seek
+        try {
+          await _engine.durationStream
+              .firstWhere((d) => d > Duration.zero)
+              .timeout(const Duration(seconds: 2));
+        } catch (_) {
+          await Future.delayed(const Duration(milliseconds: 500));
+        }
+        if (mounted) {
+          await _engine.seek(resumeAt);
+        }
       }
     } catch (e) {
       if (!mounted) return;

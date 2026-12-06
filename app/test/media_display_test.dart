@@ -129,5 +129,33 @@ void main() {
       expect(subpathUri.path, '/emby/videos/42/stream.mkv');
       expect(subpathUri.queryParameters['api_key'], 'tok-123');
     });
+
+    test('getTranscodeStreamUrl 与 getVideoStreamUrl 均透传 MediaSourceId', () async {
+      final api = ApiClient();
+      final transcodeUrl = await api.getTranscodeStreamUrl(
+        'item-99',
+        maxBitrate: 10000000,
+        maxHeight: 720,
+        mediaSourceId: 'ms-4k-mkv',
+        serverUrl: 'https://emby.example.com:8920',
+        token: 'tok-123',
+      );
+      final transcodeUri = Uri.parse(transcodeUrl);
+      expect(transcodeUri.queryParameters['MediaSourceId'], 'ms-4k-mkv');
+      expect(transcodeUri.queryParameters['MaxHeight'], '720');
+      expect(transcodeUri.queryParameters['MaxStreamingBitrate'], '10000000');
+
+      final directUrl = await api.getVideoStreamUrl(
+        serverUrl: 'https://emby.example.com:8920',
+        token: 'tok-123',
+        itemId: 'item-99',
+        container: 'mkv',
+        mediaSourceId: 'ms-4k-mkv',
+      );
+      final directUri = Uri.parse(directUrl);
+      expect(directUri.path, '/Videos/item-99/stream.mkv');
+      expect(directUri.queryParameters['MediaSourceId'], 'ms-4k-mkv');
+      expect(directUri.queryParameters['Static'], 'true');
+    });
   });
 }

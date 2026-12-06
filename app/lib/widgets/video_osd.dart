@@ -2,7 +2,9 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import '../models/playback_models.dart' show MediaSourceInfo;
 import '../providers/player_provider.dart';
+import '../services/playback_strategy.dart';
 import '../theme/app_colors.dart';
 import '../utils/subtitle_utils.dart';
 
@@ -223,6 +225,7 @@ class VideoOsd extends StatelessWidget {
   final ValueChanged<double> onSpeedChanged;
   final ValueChanged<int> onAudioTrackSelected;
   final ValueChanged<int> onSubtitleTrackSelected;
+  final ValueChanged<String>? onMediaSourceSelected;
   final VoidCallback? onQualityPressed;
   final VoidCallback? onSkipNext;
   final bool isFullscreen;
@@ -241,6 +244,7 @@ class VideoOsd extends StatelessWidget {
     required this.onSpeedChanged,
     required this.onAudioTrackSelected,
     required this.onSubtitleTrackSelected,
+    this.onMediaSourceSelected,
     this.onQualityPressed,
     this.onSkipNext,
     this.isFullscreen = false,
@@ -308,9 +312,9 @@ class VideoOsd extends StatelessWidget {
               ),
             ),
             padding: EdgeInsets.fromLTRB(
-              12,
+              MediaQuery.of(context).padding.left + 12,
               MediaQuery.of(context).padding.top + 4,
-              16,
+              MediaQuery.of(context).padding.right + 16,
               0,
             ),
             child: Row(
@@ -376,9 +380,9 @@ class VideoOsd extends StatelessWidget {
               ),
             ),
             padding: EdgeInsets.fromLTRB(
-              20,
+              MediaQuery.of(context).padding.left + 20,
               32,
-              20,
+              MediaQuery.of(context).padding.right + 20,
               MediaQuery.of(context).padding.bottom + 12,
             ),
             child: Column(
@@ -724,16 +728,105 @@ class VideoOsd extends StatelessWidget {
                     ),
                   ),
                 ),
-                // 标题
-                const Text(
-                  '设置',
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
+                // 标题 + 低调的播放模式标签（仅在设置面板内展示，不遮挡视频画面）
+                Row(
+                  children: [
+                    const Text(
+                      '设置',
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (state.currentPlayMode != null) ...[
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                            width: 0.5,
+                          ),
+                        ),
+                        child: Text(
+                          state.currentPlayMode == PlayMode.directPlay
+                              ? '直连原画'
+                              : '转码播放',
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 16),
+
+                // ── 播放源（多版本媒体源切换） ──
+                if (state.mediaSources.length > 1 &&
+                    onMediaSourceSelected != null) ...[
+                  const Text(
+                    '🎞 播放源',
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ...state.mediaSources.asMap().entries.map((entry) {
+                    final source = entry.value;
+                    final isSelected = source.id == state.mediaSourceId;
+                    final meta = _formatSourceMeta(source);
+                    return ListTile(
+                      dense: true,
+                      contentPadding:
+                          const EdgeInsets.symmetric(horizontal: 4),
+                      title: Text(
+                        source.name.isNotEmpty
+                            ? source.name
+                            : '播放源 ${entry.key + 1}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isSelected
+                              ? AppColors.celestialCyan
+                              : AppColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight:
+                              isSelected ? FontWeight.w600 : FontWeight.normal,
+                        ),
+                      ),
+                      subtitle: meta.isNotEmpty
+                          ? Text(
+                              meta,
+                              style: const TextStyle(
+                                color: AppColors.textTertiary,
+                                fontSize: 11,
+                                fontFamily: 'DM Mono',
+                              ),
+                            )
+                          : null,
+                      trailing: isSelected
+                          ? const Icon(Icons.check_rounded,
+                              color: AppColors.celestialCyan, size: 20)
+                          : null,
+                      onTap: () {
+                        onMediaSourceSelected!(source.id);
+                        Navigator.of(ctx).pop();
+                      },
+                    );
+                  }),
+                  const SizedBox(height: 12),
+                ],
 
                 // ── 倍速选择 ──
                 const Text(
@@ -938,5 +1031,21 @@ class VideoOsd extends StatelessWidget {
         );
       },
     );
+  }
+
+  /// 拼接媒体源元信息（容器 · 分辨率 · 体积）
+  String _formatSourceMeta(MediaSourceInfo source) {
+    final parts = <String>[];
+    if (source.container.isNotEmpty) {
+      parts.add(source.container.toUpperCase());
+    }
+    final video = source.videoStreams.firstOrNull;
+    if (video != null && video.resolution.isNotEmpty) {
+      parts.add(video.resolution);
+    }
+    if (source.sizeText.isNotEmpty) {
+      parts.add(source.sizeText);
+    }
+    return parts.join(' · ');
   }
 }

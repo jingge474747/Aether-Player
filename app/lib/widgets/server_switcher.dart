@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/app_colors.dart';
 import '../providers/auth_provider.dart';
+import '../providers/home_provider.dart';
 import '../providers/saved_servers_provider.dart';
 import '../screens/server_selection_screen.dart';
 import '../widgets/aether_page_route.dart';
@@ -27,20 +28,54 @@ class ServerSwitcher extends ConsumerWidget {
 
     return PopupMenuButton<String>(
       offset: offset,
-      onSelected: (value) {
+      onSelected: (value) async {
         if (value == 'add_account') {
           Navigator.of(context).push(
             AetherPageRoute(
-              page: const ServerSelectionScreen(),
+              page: const ServerSelectionScreen(autoLogin: false),
               type: AetherTransitionType.fadeSlide,
             ),
           );
+          return;
+        }
+        if (value.startsWith('server:')) {
+          final serverId = value.substring('server:'.length);
+          final savedServers = ref.read(savedServersProvider);
+          final target =
+              savedServers.where((s) => s.id == serverId).firstOrNull;
+          if (target == null) return;
+
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          final ok =
+              await ref.read(authProvider.notifier).loginFromSaved(target);
+          if (ok) {
+            await ref.read(homeProvider.notifier).loadAll();
+            messenger?.showSnackBar(
+              SnackBar(
+                content: Text('已切换到 ${target.serverName}'),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+          } else {
+            final err = ref.read(authProvider).error ?? '切换服务器失败';
+            messenger?.showSnackBar(
+              SnackBar(
+                content: Text(err),
+                duration: const Duration(seconds: 3),
+              ),
+            );
+          }
         }
       },
       itemBuilder: (context) {
         final savedServers = ref.read(savedServersProvider);
         final currentServerName = authState.authResult?.server.serverName ?? '';
+        final currentUserId = authState.authResult?.user.id ?? '';
         final currentUserName = authState.authResult?.user.name ?? '';
+        final currentSavedId = savedServers
+            .where((s) => s.userId == currentUserId)
+            .map((s) => s.id)
+            .firstOrNull;
 
         return [
           // 服务器标签
@@ -94,11 +129,14 @@ class ServerSwitcher extends ConsumerWidget {
               ],
             ),
           ),
-          // 其他保存的服务器
+          // 其他保存的服务器（点击直接切换）
           ...savedServers
-              .where((s) => s.serverName != currentServerName)
+              .where((s) =>
+                  currentSavedId != null
+                      ? s.id != currentSavedId
+                      : s.serverName != currentServerName)
               .map((s) => PopupMenuItem<String>(
-                    enabled: false,
+                    value: 'server:${s.id}',
                     child: Row(
                       children: [
                         Container(

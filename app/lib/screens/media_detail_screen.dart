@@ -19,6 +19,7 @@ class MediaDetailScreen extends ConsumerStatefulWidget {
 
 class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
   MediaStreamInfo? _streamInfo;
+  int _selectedSourceIndex = 0;
   List<MediaItem> _seasons = [];
   List<MergedEpisode> _episodes = [];
   String? _selectedSeasonId;
@@ -27,6 +28,12 @@ class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
   bool _loadingEpisodes = false;
 
   String? _serverUrl;
+
+  MediaSource? get _selectedSource {
+    final sources = _streamInfo?.mediaSources;
+    if (sources == null || sources.isEmpty) return null;
+    return sources[_selectedSourceIndex.clamp(0, sources.length - 1)];
+  }
 
   @override
   void initState() {
@@ -227,6 +234,52 @@ class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
                   const SizedBox(height: 16),
                 ],
 
+                // 播放源选择器（同一影片存在多个版本/源时展示）
+                if (_streamInfo != null && _streamInfo!.mediaSources.length > 1) ...[
+                  Text(
+                    '播放源',
+                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: List.generate(_streamInfo!.mediaSources.length, (i) {
+                      final source = _streamInfo!.mediaSources[i];
+                      final isSelected = i == _selectedSourceIndex;
+                      final label = source.name.isNotEmpty
+                          ? source.name
+                          : (source.container.isNotEmpty
+                              ? '源 ${i + 1} (${source.container.toUpperCase()})'
+                              : '源 ${i + 1}');
+                      return ChoiceChip(
+                        label: Text(
+                          label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        selected: isSelected,
+                        selectedColor: AppColors.celestialCyan.withValues(alpha: 0.2),
+                        labelStyle: TextStyle(
+                          color: isSelected
+                              ? AppColors.celestialCyan
+                              : AppColors.textSecondary,
+                          fontSize: 12,
+                          fontWeight:
+                              isSelected ? FontWeight.w600 : FontWeight.normal,
+                        ),
+                        side: BorderSide(
+                          color: isSelected
+                              ? AppColors.celestialCyan
+                              : AppColors.borderSubtle,
+                        ),
+                        onSelected: (_) =>
+                            setState(() => _selectedSourceIndex = i),
+                      );
+                    }),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
                 // Play button
                 Padding(
                   padding: const EdgeInsets.only(bottom: 16),
@@ -255,6 +308,7 @@ class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
                                 itemId: item.id,
                                 title: item.name,
                                 startAtMs: startAtMs,
+                                mediaSourceId: _selectedSource?.id,
                                 // 电影等非剧集类型这两个字段为空，会传 null
                                 seriesId: item.seriesId.isNotEmpty ? item.seriesId : null,
                                 seasonId: item.seasonId.isNotEmpty ? item.seasonId : null,
@@ -351,13 +405,13 @@ class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
                       const SizedBox(height: 16),
                     ],
                     // Container info
-                    if (_streamInfo!.mediaSources.isNotEmpty) ...[
+                    if (_selectedSource != null) ...[
                       _StreamSection(
                         title: '源信息',
                         streams: [],
-                        container: _streamInfo!.mediaSources.first.container,
-                        bitrate: _streamInfo!.mediaSources.first.bitrate,
-                        size: _streamInfo!.mediaSources.first.size,
+                        container: _selectedSource!.container,
+                        bitrate: _selectedSource!.bitrate,
+                        size: _selectedSource!.size,
                       ),
                     ],
                   ],
@@ -443,13 +497,13 @@ class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
   }
 
   List<MediaStream> get _videoStreams =>
-      _streamInfo?.mediaSources.expand((s) => s.mediaStreams).where((s) => s.isVideo).toList() ?? [];
+      _selectedSource?.mediaStreams.where((s) => s.isVideo).toList() ?? [];
 
   List<MediaStream> get _audioStreams =>
-      _streamInfo?.mediaSources.expand((s) => s.mediaStreams).where((s) => s.isAudio).toList() ?? [];
+      _selectedSource?.mediaStreams.where((s) => s.isAudio).toList() ?? [];
 
   List<MediaStream> get _subtitleStreams =>
-      _streamInfo?.mediaSources.expand((s) => s.mediaStreams).where((s) => s.isSubtitle).toList() ?? [];
+      _selectedSource?.mediaStreams.where((s) => s.isSubtitle).toList() ?? [];
 
   Widget _buildHeaderFallback(ThemeData theme) {
     return Container(
