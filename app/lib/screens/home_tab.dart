@@ -13,7 +13,7 @@ import '../utils/media_navigation.dart';
 import '../widgets/aether_card.dart';
 import '../widgets/aether_button.dart';
 import '../widgets/aether_hero.dart';
-import '../widgets/lonetrail_chrome.dart';
+import '../widgets/orbital_chrome.dart';
 import '../widgets/media_card.dart';
 import '../widgets/scroll_arrows.dart';
 import '../widgets/aether_page_route.dart';
@@ -69,7 +69,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
 
     return Stack(
       children: [
-        // ── 孤星深空同心星轨与 `+` 十字校准刻度背景 ──
+        // ── 深空同心星轨与 `+` 十字校准刻度背景 ──
         const Positioned.fill(child: OrbitalGridBackground()),
         // ── 主内容 ──
         CustomScrollView(
@@ -107,7 +107,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                 ],
                 bottom: const PreferredSize(
                   preferredSize: Size.fromHeight(2),
-                  child: LoneTrailSpectrumBar(height: 2),
+                  child: OrbitalSpectrumBar(height: 2),
                 ),
               )
             else
@@ -205,13 +205,13 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                                 'DIRECT PLAY',
                               ],
                               rating: item.communityRating,
-                              primaryAction: LoneTrailChamferButton(
+                              primaryAction: OrbitalChamferButton(
                                 label: 'PLAY',
                                 icon: Icons.play_arrow_rounded,
                                 filled: true,
                                 onPressed: () => openMediaItem(context, item),
                               ),
-                              secondaryAction: LoneTrailChamferButton(
+                              secondaryAction: OrbitalChamferButton(
                                 label: 'INFO',
                                 filled: false,
                                 onPressed: () => openMediaItem(context, item),

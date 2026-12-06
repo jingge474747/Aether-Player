@@ -217,7 +217,7 @@ jobs:
           body: |
             ## Aether Player ${{ env.VERSION }}
 
-            纯客户端直连 Emby 架构 · MKV 优先硬解直放 · 明日方舟「孤星」风格界面
+            纯客户端直连 Emby 架构 · MKV 优先硬解直放 · 未来复古宇航风格界面
 
             ### 📦 三端安装包下载
 

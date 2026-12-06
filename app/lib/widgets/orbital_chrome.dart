@@ -4,11 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
 
-/// 孤星标志性四色光谱细条（深红 → 宇航橙 → 暖金 → 星青）
-class LoneTrailSpectrumBar extends StatelessWidget {
+/// 未来复古宇航四色光谱细条（深红 → 宇航橙 → 暖金 → 星青）
+class OrbitalSpectrumBar extends StatelessWidget {
   final double height;
 
-  const LoneTrailSpectrumBar({super.key, this.height = 2.5});
+  const OrbitalSpectrumBar({super.key, this.height = 2.5});
 
   @override
   Widget build(BuildContext context) {
@@ -258,7 +258,7 @@ class AetherTerminalHeader extends StatelessWidget {
                 ],
               ),
             ),
-          const LoneTrailSpectrumBar(height: 2.5),
+          const OrbitalSpectrumBar(height: 2.5),
         ],
       ),
     );
@@ -330,14 +330,14 @@ class _OrbitalGridPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// 45° 切角按钮（孤星方案 1 标志性宇航橙 PLAY / 线框 INFO 按钮）
-class LoneTrailChamferButton extends StatefulWidget {
+/// 45° 切角按钮（未来复古宇航风宇航橙 PLAY / 线框 INFO 按钮）
+class OrbitalChamferButton extends StatefulWidget {
   final String label;
   final IconData? icon;
   final VoidCallback? onPressed;
   final bool filled;
 
-  const LoneTrailChamferButton({
+  const OrbitalChamferButton({
     super.key,
     required this.label,
     this.icon,
@@ -346,10 +346,10 @@ class LoneTrailChamferButton extends StatefulWidget {
   });
 
   @override
-  State<LoneTrailChamferButton> createState() => _LoneTrailChamferButtonState();
+  State<OrbitalChamferButton> createState() => _OrbitalChamferButtonState();
 }
 
-class _LoneTrailChamferButtonState extends State<LoneTrailChamferButton> {
+class _OrbitalChamferButtonState extends State<OrbitalChamferButton> {
   bool _hovered = false;
 
   @override

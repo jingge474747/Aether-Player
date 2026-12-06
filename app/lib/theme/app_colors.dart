@@ -27,7 +27,7 @@ class AppColors {
   static const Color plasmaPink = Color(0xFFEC4899);
 
   // ══════════════════════════════════════════════════
-  //  V4 — 明日方舟·孤星 (Lone Trail) 未来复古宇航色板
+  //  V4 — 未来复古宇航 (Orbital Retro-Futurism) 色板
   // ══════════════════════════════════════════════════
   static const Color loneObsidian = Color(0xFF0F1116);
   static const Color lonePanel = Color(0xFF15181F);

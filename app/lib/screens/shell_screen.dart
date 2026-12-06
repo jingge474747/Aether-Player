@@ -7,7 +7,7 @@ import '../providers/auth_provider.dart';
 import '../providers/home_provider.dart';
 import '../theme/app_colors.dart';
 import '../widgets/aether_page_route.dart';
-import '../widgets/lonetrail_chrome.dart';
+import '../widgets/orbital_chrome.dart';
 import '../widgets/noise_texture.dart';
 import '../widgets/search_overlay.dart';
 import '../widgets/server_switcher.dart';
@@ -142,8 +142,8 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
           children: [
             Row(
               children: [
-                // ── Lone Trail 宇航控制台侧边栏 ──
-                _LoneTrailSidebar(
+                // ── 宇航控制台侧边栏 ──
+                _OrbitalSidebar(
                   collapsed: _sidebarCollapsed,
                   selectedIndex: _selectedLibrary == null ? _selectedIndex : -1,
                   selectedLibraryId: _selectedLibrary?.id,
@@ -203,10 +203,10 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
 }
 
 // ════════════════════════════════════════════════════════════════
-//  Lone Trail 宇航控制台侧边栏（方案 1 + AETHER / TERMINAL 铭牌头）
+//  宇航控制台侧边栏（AETHER / TERMINAL 铭牌头）
 // ════════════════════════════════════════════════════════════════
-class _LoneTrailSidebar extends ConsumerWidget {
-  const _LoneTrailSidebar({
+class _OrbitalSidebar extends ConsumerWidget {
+  const _OrbitalSidebar({
     required this.collapsed,
     required this.selectedIndex,
     required this.selectedLibraryId,

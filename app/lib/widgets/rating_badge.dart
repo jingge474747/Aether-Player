@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
 
-/// 海报右上角的复古黄铜金评分角标（孤星方案 1 风格）。
+/// 海报右上角的复古黄铜金评分角标（未来复古宇航风格）。
 ///
 /// 评分无效（<= 0）时返回 [SizedBox.shrink]，不占位也不留空框。
 class RatingBadge extends StatelessWidget {
