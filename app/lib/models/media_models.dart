@@ -11,6 +11,12 @@ class MediaItem {
   final String dateCreated;
   final String? primaryImageTag;
   final String? backdropImageTag;
+  final String? thumbImageTag;
+  final String parentBackdropItemId;
+  final String? parentBackdropImageTag;
+  final String? seriesPrimaryImageTag;
+  final String albumId;
+  final String? albumPrimaryImageTag;
   final String seriesName;
   final int indexNumber;
   final int parentIndexNumber;
@@ -36,6 +42,12 @@ class MediaItem {
     this.dateCreated = '',
     this.primaryImageTag,
     this.backdropImageTag,
+    this.thumbImageTag,
+    this.parentBackdropItemId = '',
+    this.parentBackdropImageTag,
+    this.seriesPrimaryImageTag,
+    this.albumId = '',
+    this.albumPrimaryImageTag,
     this.seriesName = '',
     this.indexNumber = 0,
     this.parentIndexNumber = 0,
@@ -52,15 +64,23 @@ class MediaItem {
   factory MediaItem.fromJson(Map<String, dynamic> json) {
     String? primaryTag;
     String? backdropTag;
+    String? thumbTag;
+    String? parentBackdropTag;
 
     final imageTags = json['ImageTags'];
     if (imageTags is Map<String, dynamic>) {
       primaryTag = imageTags['Primary'] as String?;
+      thumbTag = imageTags['Thumb'] as String?;
     }
 
     final backdropTags = json['BackdropImageTags'];
     if (backdropTags is List && backdropTags.isNotEmpty) {
       backdropTag = backdropTags[0] as String?;
+    }
+
+    final parentBackdropTags = json['ParentBackdropImageTags'];
+    if (parentBackdropTags is List && parentBackdropTags.isNotEmpty) {
+      parentBackdropTag = parentBackdropTags[0] as String?;
     }
 
     return MediaItem(
@@ -76,6 +96,12 @@ class MediaItem {
       dateCreated: json['DateCreated'] as String? ?? '',
       primaryImageTag: primaryTag,
       backdropImageTag: backdropTag,
+      thumbImageTag: thumbTag,
+      parentBackdropItemId: json['ParentBackdropItemId'] as String? ?? '',
+      parentBackdropImageTag: parentBackdropTag,
+      seriesPrimaryImageTag: json['SeriesPrimaryImageTag'] as String?,
+      albumId: json['AlbumId'] as String? ?? '',
+      albumPrimaryImageTag: json['AlbumPrimaryImageTag'] as String?,
       seriesName: json['SeriesName'] as String? ?? '',
       indexNumber: json['IndexNumber'] as int? ?? 0,
       parentIndexNumber: json['ParentIndexNumber'] as int? ?? 0,
@@ -106,6 +132,41 @@ class MediaItem {
 
   bool get hasPrimaryImage => primaryImageTag != null && primaryImageTag!.isNotEmpty;
   bool get hasBackdrop => backdropImageTag != null && backdropImageTag!.isNotEmpty;
+  bool get hasThumbImage => thumbImageTag != null && thumbImageTag!.isNotEmpty;
+  bool get hasParentBackdrop =>
+      parentBackdropItemId.isNotEmpty &&
+      parentBackdropImageTag != null &&
+      parentBackdropImageTag!.isNotEmpty;
+  bool get hasSeriesPrimary =>
+      seriesId.isNotEmpty &&
+      seriesPrimaryImageTag != null &&
+      seriesPrimaryImageTag!.isNotEmpty;
+  bool get hasAlbumPrimary =>
+      albumId.isNotEmpty &&
+      albumPrimaryImageTag != null &&
+      albumPrimaryImageTag!.isNotEmpty;
+
+  /// 海报卡片优先选取的图片目标（含剧集父级封面、缩略图、专辑封面兜底）
+  ({String itemId, String type})? get preferredPosterTarget {
+    if (hasPrimaryImage) return (itemId: id, type: 'Primary');
+    if (hasThumbImage) return (itemId: id, type: 'Thumb');
+    if (hasSeriesPrimary) return (itemId: seriesId, type: 'Primary');
+    if (hasAlbumPrimary) return (itemId: albumId, type: 'Primary');
+    if (hasParentBackdrop) return (itemId: parentBackdropItemId, type: 'Backdrop');
+    if (hasBackdrop) return (itemId: id, type: 'Backdrop');
+    return null;
+  }
+
+  /// 横幅 / Hero 优先选取的宽屏图片目标（单集自动回退到所属剧集 Backdrop）
+  ({String itemId, String type})? get preferredBackdropTarget {
+    if (hasBackdrop) return (itemId: id, type: 'Backdrop');
+    if (hasParentBackdrop) return (itemId: parentBackdropItemId, type: 'Backdrop');
+    if (hasThumbImage) return (itemId: id, type: 'Thumb');
+    if (hasPrimaryImage) return (itemId: id, type: 'Primary');
+    if (hasSeriesPrimary) return (itemId: seriesId, type: 'Primary');
+    return null;
+  }
+
   bool get isSeries => type == 'Series';
   bool get isMovie => type == 'Movie';
   bool get isEpisode => type == 'Episode';
@@ -414,9 +475,21 @@ class MediaFolder {
       case 'tvshows':
         return 'Series';
       case 'music':
-        return 'Audio';
+        return 'MusicAlbum,Audio';
+      case 'boxsets':
+        return 'BoxSet';
+      case 'homevideos':
+        return 'Video,Movie';
+      case 'musicvideos':
+        return 'MusicVideo,Video';
+      case 'photos':
+        return 'Photo,Video';
+      case 'books':
+        return 'Book';
       default:
-        return '';
+        // 混合内容库（如未设分类的动漫/综合库）递归查询时只取顶层可播放条目，
+        // 避免返回空串被首页跳过或把 Season/Episode 全部混入网格
+        return 'Movie,Series,Video';
     }
   }
 }

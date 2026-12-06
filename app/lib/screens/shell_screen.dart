@@ -11,9 +11,9 @@ import '../widgets/orbital_chrome.dart';
 import '../widgets/noise_texture.dart';
 import '../widgets/search_overlay.dart';
 import '../widgets/server_switcher.dart';
-import '../widgets/settings_modal.dart';
 import 'home_tab.dart';
 import 'phone_library_screen.dart';
+import 'settings_tab.dart';
 import 'tv_home_screen.dart';
 
 class ShellScreen extends ConsumerStatefulWidget {
@@ -27,10 +27,15 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
   int _selectedIndex = 0;
   MediaFolder? _selectedLibrary;
   bool _sidebarCollapsed = false;
+  final Map<String, GlobalKey<NavigatorState>> _navKeys = {};
+
+  GlobalKey<NavigatorState> _navKeyFor(String id) =>
+      _navKeys.putIfAbsent(id, () => GlobalKey<NavigatorState>());
 
   static const _tabs = [
     HomeTab(),
     PhoneLibraryScreen(),
+    SettingsTab(),
   ];
 
   final FocusNode _keyboardFocusNode = FocusNode();
@@ -90,12 +95,15 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
           bottomNavigationBar: NavigationBar(
             backgroundColor: AppColors.lonePanel,
             indicatorColor: AppColors.loneOrange.withValues(alpha: 0.22),
-            selectedIndex: _selectedIndex.clamp(0, 3),
+            selectedIndex: _selectedIndex == 2 ? 3 : _selectedIndex.clamp(0, 1),
             onDestinationSelected: (i) {
               if (i == 2) {
-                SearchOverlay.show(context);
+                openSearch();
               } else if (i == 3) {
-                SettingsModal.show(context);
+                setState(() {
+                  _selectedLibrary = null;
+                  _selectedIndex = 2;
+                });
               } else {
                 setState(() {
                   _selectedLibrary = null;
@@ -131,71 +139,115 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
       );
     }
 
-    final navKey = _selectedLibrary != null
-        ? ValueKey('lib_${_selectedLibrary!.id}')
-        : ValueKey('tab_$_selectedIndex');
+    final navId = _selectedLibrary != null
+        ? 'lib_${_selectedLibrary!.id}'
+        : 'tab_$_selectedIndex';
+    final activeNavKey = _navKeyFor(navId);
 
-    return buildKeyboardShortcuts(
-      Scaffold(
-        backgroundColor: AppColors.loneObsidian,
-        body: Stack(
-          children: [
-            Row(
-              children: [
-                // ── 宇航控制台侧边栏 ──
-                _OrbitalSidebar(
-                  collapsed: _sidebarCollapsed,
-                  selectedIndex: _selectedLibrary == null ? _selectedIndex : -1,
-                  selectedLibraryId: _selectedLibrary?.id,
-                  serverName: serverName,
-                  userName: userName,
-                  homeLabel: t.home.title,
-                  settingsLabel: t.settings.title,
-                  onToggleCollapse: () {
-                    setState(() => _sidebarCollapsed = !_sidebarCollapsed);
-                  },
-                  onTabSelected: (i) => setState(() {
-                    _selectedLibrary = null;
-                    _selectedIndex = i;
-                  }),
-                  onSearch: openSearch,
-                  onTvMode: () {
-                    Navigator.of(context, rootNavigator: true).push(
-                      AetherPageRoute(
-                        page: const TvHomeScreen(),
-                        type: AetherTransitionType.fadeScale,
-                      ),
-                    );
-                  },
-                  onLibrarySelected: (lib) {
-                    setState(() {
-                      _selectedLibrary = lib;
-                      _selectedIndex = 1;
-                    });
-                  },
-                ),
-                // ── 主内容区 ──
-                Expanded(
-                  child: Navigator(
-                    key: navKey,
-                    onGenerateRoute: (settings) {
-                      final Widget page = _selectedLibrary != null
-                          ? LibraryContentPage(
-                              lib: _selectedLibrary!,
-                              token: token,
-                            )
-                          : _tabs[_selectedIndex.clamp(0, _tabs.length - 1)];
-                      return MaterialPageRoute(
-                        builder: (_) => page,
-                        settings: settings,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final nestedNav = activeNavKey.currentState;
+        if (nestedNav != null && nestedNav.canPop()) {
+          nestedNav.pop();
+          return;
+        }
+        if (_selectedLibrary != null || _selectedIndex != 0) {
+          setState(() {
+            _selectedLibrary = null;
+            _selectedIndex = 0;
+          });
+        }
+      },
+      child: buildKeyboardShortcuts(
+        Scaffold(
+          backgroundColor: AppColors.loneObsidian,
+          body: Stack(
+            children: [
+              Row(
+                children: [
+                  // ── 宇航控制台侧边栏 ──
+                  _OrbitalSidebar(
+                    collapsed: _sidebarCollapsed,
+                    selectedIndex: _selectedLibrary == null ? _selectedIndex : -1,
+                    selectedLibraryId: _selectedLibrary?.id,
+                    serverName: serverName,
+                    userName: userName,
+                    homeLabel: t.home.title,
+                    settingsLabel: t.settings.title,
+                    onToggleCollapse: () {
+                      setState(() => _sidebarCollapsed = !_sidebarCollapsed);
+                    },
+                    onTabSelected: (i) {
+                      final targetKey = _navKeyFor('tab_$i').currentState;
+                      if (_selectedLibrary == null &&
+                          _selectedIndex == i &&
+                          targetKey != null &&
+                          targetKey.canPop()) {
+                        targetKey.popUntil((r) => r.isFirst);
+                        return;
+                      }
+                      setState(() {
+                        _selectedLibrary = null;
+                        _selectedIndex = i;
+                      });
+                    },
+                    onOpenSettings: () => setState(() {
+                      _selectedLibrary = null;
+                      _selectedIndex = 2;
+                    }),
+                    onSearch: openSearch,
+                    onTvMode: () {
+                      Navigator.of(context, rootNavigator: true).push(
+                        AetherPageRoute(
+                          page: const TvHomeScreen(),
+                          type: AetherTransitionType.fadeScale,
+                        ),
                       );
                     },
+                    onLibrarySelected: (lib) {
+                      final targetKey =
+                          _navKeyFor('lib_${lib.id}').currentState;
+                      if (_selectedLibrary?.id == lib.id &&
+                          targetKey != null &&
+                          targetKey.canPop()) {
+                        targetKey.popUntil((r) => r.isFirst);
+                        return;
+                      }
+                      setState(() {
+                        _selectedLibrary = lib;
+                        _selectedIndex = 1;
+                      });
+                    },
                   ),
-                ),
-              ],
-            ),
-            const Positioned.fill(child: NoiseTexture()),
-          ],
+                  // ── 主内容区 ──
+                  Expanded(
+                    child: Navigator(
+                      key: activeNavKey,
+                      onGenerateRoute: (settings) {
+                        final Widget page = _selectedLibrary != null
+                            ? LibraryContentPage(
+                                lib: _selectedLibrary!,
+                                token: token,
+                                onBack: () => setState(() {
+                                  _selectedLibrary = null;
+                                  _selectedIndex = 0;
+                                }),
+                              )
+                            : _tabs[_selectedIndex.clamp(0, _tabs.length - 1)];
+                        return MaterialPageRoute(
+                          builder: (_) => page,
+                          settings: settings,
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const Positioned.fill(child: NoiseTexture()),
+            ],
+          ),
         ),
       ),
     );
@@ -216,6 +268,7 @@ class _OrbitalSidebar extends ConsumerWidget {
     required this.settingsLabel,
     required this.onToggleCollapse,
     required this.onTabSelected,
+    required this.onOpenSettings,
     this.onSearch,
     this.onTvMode,
     this.onLibrarySelected,
@@ -230,6 +283,7 @@ class _OrbitalSidebar extends ConsumerWidget {
   final String settingsLabel;
   final VoidCallback onToggleCollapse;
   final ValueChanged<int> onTabSelected;
+  final VoidCallback onOpenSettings;
   final VoidCallback? onSearch;
   final VoidCallback? onTvMode;
   final ValueChanged<MediaFolder>? onLibrarySelected;
@@ -373,7 +427,7 @@ class _OrbitalSidebar extends ConsumerWidget {
             serverName: serverName,
             userName: userName,
             settingsLabel: settingsLabel,
-            onOpenSettings: () => SettingsModal.show(context),
+            onOpenSettings: onOpenSettings,
           ),
         ],
       ),

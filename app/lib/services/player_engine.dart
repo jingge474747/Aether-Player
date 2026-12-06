@@ -50,6 +50,16 @@ class TrackInfo {
     required this.type,
   });
 
+  String get displayTitle {
+    if (title.isNotEmpty) return title;
+    if (language.isNotEmpty && codec.isNotEmpty) {
+      return '$language (${codec.toUpperCase()})';
+    }
+    if (language.isNotEmpty) return language;
+    if (codec.isNotEmpty) return codec.toUpperCase();
+    return '轨道 ${index + 1}';
+  }
+
   @override
   String toString() =>
       'TrackInfo(index: $index, lang: $language, title: $title, codec: $codec, type: $type)';

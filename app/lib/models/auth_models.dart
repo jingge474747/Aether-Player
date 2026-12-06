@@ -48,11 +48,13 @@ class AuthResult {
   final String token;
   final UserInfo user;
   final ServerInfo server;
+  final String serverUrl;
 
   AuthResult({
     required this.token,
     required this.user,
     required this.server,
+    this.serverUrl = '',
   });
 
   factory AuthResult.fromJson(Map<String, dynamic> json) {
@@ -60,6 +62,7 @@ class AuthResult {
       token: _asString(json['AccessToken']),
       user: UserInfo.fromJson(_asMap(json['User'])),
       server: ServerInfo.fromJson(_asMap(json['Server'])),
+      serverUrl: _asString(json['ServerUrl']),
     );
   }
 }

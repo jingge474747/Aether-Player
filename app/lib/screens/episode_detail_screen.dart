@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/app_colors.dart';
+import '../widgets/aether_page_route.dart';
 import '../widgets/meta_chip.dart';
 import '../theme/app_breakpoints.dart';
 import '../widgets/diamond_badge.dart';
@@ -12,6 +14,7 @@ import '../models/media_models.dart';
 import '../providers/auth_provider.dart';
 import '../services/api_client.dart';
 import 'player_page.dart';
+import 'series_detail_screen.dart';
 
 /// Episode Detail Page — shown when viewing a specific episode.
 ///
@@ -34,56 +37,60 @@ class EpisodeDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
+  MediaItem? _detailItem;
   MediaStreamInfo? _streamInfo;
   bool _overviewExpanded = false;
   String _embyServerUrl = '';
 
-  /// Emby 服务器地址是否已读取完毕。
-  /// 图片请求依赖它作为 X-Emby-Server 头，就绪前渲染会导致图片永久失败
-  bool _contextLoaded = false;
-
   int _selectedSourceIndex = 0;
 
-  /// null 表示用户未作选择；下拉选项与真实轨道 1:1 映射，
-  /// 故索引 0 是"第一条轨道"而非"未选择"，不能用 0 作默认值
+  /// null 表示跟随引擎默认；-1（仅字幕）表示关闭字幕；>= 0 表示对应轨道索引
   int? _selectedAudioIndex;
   int? _selectedSubtitleIndex;
 
   @override
   void initState() {
     super.initState();
-    _loadEmbyServerUrl();
-    _loadPlaybackInfo();
-  }
-
-  Future<void> _loadEmbyServerUrl() async {
-    final url = await ref.read(storageServiceProvider).getServerUrl();
-    // 无论是否读到都要置位，否则 build 的门控会永远停在加载态
-    if (mounted) {
-      setState(() {
-        _embyServerUrl = url ?? '';
-        _contextLoaded = true;
-      });
-    }
+    _loadData();
   }
 
   // ── Data loading ──────────────────────────────────────────────────────
 
-  Future<void> _loadPlaybackInfo() async {
-    final token = ref.read(authProvider).authResult?.token;
-    final serverUrl =
-        await ref.read(storageServiceProvider).getServerUrl();
-    if (token == null || serverUrl == null) return;
+  Future<void> _loadData() async {
+    final auth = ref.read(authProvider).authResult;
+    final token = auth?.token;
+    final serverUrl = (auth?.serverUrl.isNotEmpty == true)
+        ? auth!.serverUrl
+        : await ref.read(storageServiceProvider).getServerUrl();
+    if (mounted) {
+      setState(() {
+        _embyServerUrl = serverUrl ?? ApiClient.activeServerUrl;
+      });
+    }
+    if (token == null || serverUrl == null || serverUrl.isEmpty) return;
+
+    final userId = auth?.user.id ?? '';
+    final api = ref.read(apiClientProvider);
+
+    api
+        .getItemDetail(
+          serverUrl: serverUrl,
+          token: token,
+          userId: userId,
+          itemId: widget.item.id,
+        )
+        .then((detail) {
+          if (mounted) setState(() => _detailItem = detail);
+        })
+        .catchError((_) {});
 
     try {
-      final userId =
-          ref.read(authProvider).authResult?.user.id ?? '';
-      final info = await ref.read(apiClientProvider).getPlaybackInfo(
-            serverUrl: serverUrl,
-            token: token,
-            userId: userId,
-            itemId: widget.item.id,
-          );
+      final info = await api.getPlaybackInfo(
+        serverUrl: serverUrl,
+        token: token,
+        userId: userId,
+        itemId: widget.item.id,
+      );
       if (mounted) setState(() => _streamInfo = info);
     } catch (_) {
       // silently ignore
@@ -92,7 +99,7 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
 
   // ── Helpers ───────────────────────────────────────────────────────────
 
-  MediaItem get _item => widget.item;
+  MediaItem get _item => _detailItem ?? widget.item;
 
   MediaSource? get _primarySource {
     final sources = _streamInfo?.mediaSources;
@@ -120,19 +127,17 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
 
   // ── Launch player with selected track indices ─────────────────────────
 
-  void _launchPlayer() {
-    final progress = _item.userData?.progressPercent ?? 0;
-    final startAtMs = progress > 0 && _item.userData != null
-        ? _item.userData!.playbackPositionTicks ~/ 10000
-        : 0;
+  Future<void> _launchPlayer() async {
+    final ud = _item.userData;
+    final startAtMs =
+        (ud != null && ud.playbackPositionTicks > 0 && !ud.played)
+            ? ud.playbackPositionTicks ~/ 10000
+            : 0;
 
-    // Pass selected audio/subtitle track indices to the player.
-    // PlayerController.selectAudioTrack / selectSubtitleTrack are called
-    // after the stream is loaded so the engine can apply the selection.
-    Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+    await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
       builder: (_) => PlayerPage(
         itemId: _item.id,
-        title: _item.name,
+        title: _item.displayTitle,
         startAtMs: startAtMs,
         mediaSourceId: _primarySource?.id,
         audioTrackIndex: _selectedAudioIndex,
@@ -142,31 +147,16 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
         seasonId: _item.seasonId.isNotEmpty ? _item.seasonId : null,
       ),
     ));
+    if (mounted) {
+      _loadData();
+    }
   }
 
   // ── Build ─────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final token = ref.read(authProvider).authResult?.token;
-
-    // 与剧集详情页同理：X-Emby-Server 头就绪前不渲染图片，
-    // 否则请求被代理拒绝后 NetworkImage 不会因 headers 变化而重新解析
-    if (!_contextLoaded) {
-      return const Scaffold(
-        backgroundColor: AppColors.bgPrimary,
-        body: Center(
-          child: SizedBox(
-            width: 28,
-            height: 28,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: AppColors.celestialCyan,
-            ),
-          ),
-        ),
-      );
-    }
+    final token = ref.watch(authProvider).authResult?.token;
 
     return Scaffold(
       backgroundColor: AppColors.bgPrimary,
@@ -326,6 +316,12 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
   // ── Hero App Bar (mobile only) ────────────────────────────────────────
 
   Widget _buildHeroAppBar(String? token) {
+    final heroUrl = ApiClient.heroImageUrl(
+      _item,
+      serverUrl: _embyServerUrl,
+      token: token,
+      maxWidth: 800,
+    );
     return SliverAppBar(
       expandedHeight: 320,
       pinned: true,
@@ -340,17 +336,11 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
           fit: StackFit.expand,
           children: [
             // Background image
-            if (_item.hasBackdrop || _item.hasPrimaryImage)
+            if (heroUrl.isNotEmpty)
               Image.network(
-                _item.hasBackdrop
-                    ? ApiClient.imageProxyUrl(_item.id, type: 'Backdrop', maxWidth: 800)
-                    : ApiClient.imageProxyUrl(_item.id, maxWidth: 600),
+                heroUrl,
                 fit: BoxFit.cover,
-                headers: {
-                  'Accept': 'image/*',
-                  'X-Emby-Token': token ?? '',
-                  'X-Emby-Server': _embyServerUrl,
-                },
+                headers: ApiClient.sanitizeImageHeaders(),
                 errorBuilder: (_, __, ___) => _fallbackImage(),
               )
             else
@@ -392,6 +382,12 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
   // ── Cover Image (desktop) ────────────────────────────────────────────
 
   Widget _buildCoverImage(String? token) {
+    final coverUrl = ApiClient.heroImageUrl(
+      _item,
+      serverUrl: _embyServerUrl,
+      token: token,
+      maxWidth: 960,
+    );
     return AspectRatio(
       aspectRatio: 16 / 9,
       child: ClipRRect(
@@ -402,17 +398,11 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
             fit: StackFit.expand,
             children: [
               // Image / fallback
-              if (_item.hasBackdrop || _item.hasPrimaryImage)
+              if (coverUrl.isNotEmpty)
                 Image.network(
-                  _item.hasBackdrop
-                      ? ApiClient.imageProxyUrl(_item.id, type: 'Backdrop', maxWidth: 960)
-                      : ApiClient.imageProxyUrl(_item.id, maxWidth: 600),
+                  coverUrl,
                   fit: BoxFit.cover,
-                  headers: {
-                    'Accept': 'image/*',
-                    'X-Emby-Token': token ?? '',
-                    'X-Emby-Server': _embyServerUrl,
-                  },
+                  headers: ApiClient.sanitizeImageHeaders(),
                   errorBuilder: (_, __, ___) => _fallbackImage(),
                 )
               else
@@ -624,83 +614,116 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
     if (_item.seriesName.isEmpty) return const SizedBox.shrink();
 
     final token = ref.read(authProvider).authResult?.token;
+    final seriesThumbUrl = _item.seriesId.isNotEmpty
+        ? ApiClient.directImageUrl(
+            _item.seriesId,
+            serverUrl: _embyServerUrl,
+            token: token,
+            maxWidth: 160,
+          )
+        : ApiClient.posterImageUrl(
+            _item,
+            serverUrl: _embyServerUrl,
+            token: token,
+            maxWidth: 160,
+          );
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.cardBg,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: [
-          // Series thumbnail
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: SizedBox(
-              width: 64,
-              height: 64,
-              child: _item.hasPrimaryImage
-                  ? Image.network(
-                      ApiClient.imageProxyUrl(_item.id, maxWidth: 128),
-                      fit: BoxFit.cover,
-                      headers: {
-                        'Accept': 'image/*',
-                        'X-Emby-Token': token ?? '',
-                        'X-Emby-Server': _embyServerUrl,
-                      },
-                      errorBuilder: (_, __, ___) => Container(
-                        color: AppColors.chipBg,
-                        child: const Icon(Icons.tv,
-                            color: AppColors.textSecondary, size: 28),
+    return MouseRegion(
+      cursor: _item.seriesId.isNotEmpty
+          ? SystemMouseCursors.click
+          : MouseCursor.defer,
+      child: GestureDetector(
+        onTap: _item.seriesId.isNotEmpty
+            ? () {
+                Navigator.of(context).push(
+                  AetherPageRoute(
+                    page: SeriesDetailScreen(
+                      series: MediaItem(
+                        id: _item.seriesId,
+                        name: _item.seriesName,
+                        type: 'Series',
                       ),
-                    )
-                  : Container(
-                      color: AppColors.chipBg,
-                      child: const Icon(Icons.tv,
-                          color: AppColors.textSecondary, size: 28),
                     ),
-            ),
+                    type: AetherTransitionType.slideFromRight,
+                  ),
+                );
+              }
+            : null,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.cardBg,
+            borderRadius: BorderRadius.circular(14),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '所属剧集',
-                  style: TextStyle(
-                    color: AppColors.textWarmGray,
-                    fontSize: 11,
-                  ),
+          child: Row(
+            children: [
+              // Series thumbnail
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  width: 64,
+                  height: 64,
+                  child: seriesThumbUrl.isNotEmpty
+                      ? Image.network(
+                          seriesThumbUrl,
+                          fit: BoxFit.cover,
+                          headers: ApiClient.sanitizeImageHeaders(),
+                          errorBuilder: (_, __, ___) => Container(
+                            color: AppColors.chipBg,
+                            child: const Icon(Icons.tv,
+                                color: AppColors.textSecondary, size: 28),
+                          ),
+                        )
+                      : Container(
+                          color: AppColors.chipBg,
+                          child: const Icon(Icons.tv,
+                              color: AppColors.textSecondary, size: 28),
+                        ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  _item.seriesName,
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (_item.episodeLabel.isNotEmpty)
-                  Text(
-                    _item.episodeLabel,
-                    style: const TextStyle(
-                      color: AppColors.textWarmGray,
-                      fontSize: 12,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '所属剧集',
+                      style: TextStyle(
+                        color: AppColors.textWarmGray,
+                        fontSize: 11,
+                      ),
                     ),
-                  ),
-              ],
-            ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _item.seriesName,
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (_item.episodeLabel.isNotEmpty)
+                      Text(
+                        _item.episodeLabel,
+                        style: const TextStyle(
+                          color: AppColors.textWarmGray,
+                          fontSize: 12,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (_item.seriesId.isNotEmpty)
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: AppColors.textSecondary,
+                  size: 22,
+                ),
+            ],
           ),
-          const Icon(
-            Icons.chevron_right_rounded,
-            color: AppColors.textSecondary,
-            size: 22,
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -834,12 +857,22 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
             ))
         .toList();
 
-    // 构建字幕选项
-    final subtitleOptions = _subtitleStreams
-        .map((s) => AetherDropdownOption(
-              label: s.displayTitle.isNotEmpty ? s.displayTitle : s.language,
-            ))
-        .toList();
+    // 构建字幕选项（含默认与关闭字幕，避免未选择时误高亮第一条字幕）
+    final subtitleOptions = <AetherDropdownOption>[
+      const AetherDropdownOption(label: '自动（默认）'),
+      const AetherDropdownOption(label: '关闭字幕'),
+      ..._subtitleStreams.map(
+        (s) => AetherDropdownOption(
+          label: s.displayTitle.isNotEmpty ? s.displayTitle : s.language,
+        ),
+      ),
+    ];
+    final subtitleDropdownIndex = _selectedSubtitleIndex == null
+        ? 0
+        : (_selectedSubtitleIndex! < 0
+            ? 1
+            : (_selectedSubtitleIndex! + 2)
+                .clamp(0, subtitleOptions.length - 1));
 
     return Container(
       decoration: BoxDecoration(
@@ -879,13 +912,20 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
           const SizedBox(height: 18),
 
           // ── 字幕 ──
-          if (subtitleOptions.isNotEmpty)
+          if (_subtitleStreams.isNotEmpty)
             AetherDropdown(
               label: '字幕',
               options: subtitleOptions,
-              selectedIndex: (_selectedSubtitleIndex ?? 0)
-                  .clamp(0, subtitleOptions.length - 1),
-              onChanged: (i) => setState(() => _selectedSubtitleIndex = i),
+              selectedIndex: subtitleDropdownIndex,
+              onChanged: (i) => setState(() {
+                if (i == 0) {
+                  _selectedSubtitleIndex = null;
+                } else if (i == 1) {
+                  _selectedSubtitleIndex = -1;
+                } else {
+                  _selectedSubtitleIndex = i - 2;
+                }
+              }),
             ),
           const SizedBox(height: 22),
 
@@ -1040,13 +1080,59 @@ class _EpisodeDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
               ),
               _BottomSheetItem(
                 icon: Icons.share_rounded,
-                label: '分享',
-                onTap: () => Navigator.pop(context),
+                label: '复制标题分享',
+                onTap: () async {
+                  final messenger = ScaffoldMessenger.maybeOf(this.context);
+                  Navigator.pop(context);
+                  await Clipboard.setData(
+                    ClipboardData(text: _item.displayTitle),
+                  );
+                  messenger?.showSnackBar(
+                    const SnackBar(
+                      content: Text('已复制标题到剪贴板'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                },
               ),
               _BottomSheetItem(
-                icon: Icons.favorite_border_rounded,
-                label: '添加到收藏',
-                onTap: () => Navigator.pop(context),
+                icon: (_item.userData?.isFavorite ?? false)
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded,
+                label: (_item.userData?.isFavorite ?? false)
+                    ? '取消收藏'
+                    : '添加到收藏',
+                onTap: () async {
+                  final messenger = ScaffoldMessenger.maybeOf(this.context);
+                  Navigator.pop(context);
+                  final auth = ref.read(authProvider).authResult;
+                  if (auth == null || _embyServerUrl.isEmpty) return;
+                  final currentFav = _item.userData?.isFavorite ?? false;
+                  try {
+                    final nextFav =
+                        await ref.read(apiClientProvider).toggleFavorite(
+                              serverUrl: _embyServerUrl,
+                              token: auth.token,
+                              userId: auth.user.id,
+                              itemId: _item.id,
+                              isFavorite: currentFav,
+                            );
+                    if (mounted) _loadData();
+                    messenger?.showSnackBar(
+                      SnackBar(
+                        content: Text(nextFav ? '已添加到收藏' : '已取消收藏'),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  } catch (e) {
+                    messenger?.showSnackBar(
+                      SnackBar(
+                        content: Text('操作失败：$e'),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  }
+                },
               ),
               const SizedBox(height: 12),
             ],
@@ -1228,11 +1314,7 @@ class _CastCard extends StatelessWidget {
                   ? Image.network(
                       imageUrl,
                       fit: BoxFit.cover,
-                      headers: {
-                        'Accept': 'image/*',
-                        'X-Emby-Token': token ?? '',
-                        'X-Emby-Server': embyServerUrl,
-                      },
+                      headers: ApiClient.sanitizeImageHeaders(),
                       errorBuilder: (_, __, ___) => Container(
                         color: AppColors.chipBg,
                         child: const Icon(Icons.person,

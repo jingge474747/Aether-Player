@@ -17,6 +17,7 @@ import '../widgets/orbital_chrome.dart';
 import '../widgets/media_card.dart';
 import '../widgets/scroll_arrows.dart';
 import '../widgets/aether_page_route.dart';
+import 'phone_library_screen.dart';
 import 'server_selection_screen.dart';
 
 class HomeTab extends ConsumerStatefulWidget {
@@ -50,6 +51,38 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     if (mounted) setState(() => _serverUrl = url);
   }
 
+  Future<void> _openItemAndRefresh(BuildContext context, MediaItem item) async {
+    await openMediaItem(context, item);
+    if (mounted) {
+      unawaited(ref.read(homeProvider.notifier).loadAll());
+    }
+  }
+
+  Future<void> _playItemAndRefresh(BuildContext context, MediaItem item) async {
+    await playOrOpenMediaItem(context, item);
+    if (mounted) {
+      unawaited(ref.read(homeProvider.notifier).loadAll());
+    }
+  }
+
+  void _openLibrary(
+    BuildContext context,
+    MediaFolder lib,
+    String serverUrl,
+    String? token,
+  ) {
+    Navigator.of(context).push(
+      AetherPageRoute(
+        page: LibraryContentPage(
+          lib: lib,
+          serverUrl: serverUrl,
+          token: token,
+        ),
+        type: AetherTransitionType.slideFromRight,
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _heroController.dispose();
@@ -63,6 +96,10 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     final homeState = ref.watch(homeProvider);
     final userName = authState.authResult?.user.name ?? '';
     final token = authState.authResult?.token;
+    final activeServerUrl =
+        (authState.authResult?.serverUrl.isNotEmpty == true)
+            ? authState.authResult!.serverUrl
+            : (_serverUrl ?? ApiClient.activeServerUrl);
     final pad = AetherBreakpoints.pagePadding(context);
 
     final isCompact = MediaQuery.sizeOf(context).width < 720;
@@ -185,18 +222,29 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                         onPageChanged: (index) => setState(() => _currentPage = index),
                         itemBuilder: (context, index) {
                           final item = homeState.resumeItems[index];
-                          final imageUrl = ApiClient.imageProxyUrl(
-                            item.id,
-                            type: 'Backdrop',
-                            maxWidth: 800,
+                          final imageUrl = ApiClient.heroImageUrl(
+                            item,
+                            serverUrl: activeServerUrl,
+                            token: token,
+                            maxWidth: 960,
                           );
                           return Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6),
                             child: AetherHero.carousel(
                               imageUrl: imageUrl,
-                              title: item.isEpisode ? item.seriesName : item.name,
+                              headers: ApiClient.sanitizeImageHeaders(),
+                              title: item.isEpisode && item.seriesName.isNotEmpty
+                                  ? item.seriesName
+                                  : item.name,
                               subtitle: item.isEpisode
-                                  ? '${item.episodeLabel} · ${item.overview}'
+                                  ? [
+                                      if (item.episodeLabel.isNotEmpty)
+                                        item.episodeLabel,
+                                      if (item.overview.isNotEmpty)
+                                        item.overview
+                                      else if (item.name.isNotEmpty)
+                                        item.name,
+                                    ].join(' · ')
                                   : item.overview,
                               tags: [
                                 if (item.isEpisode) 'SERIES',
@@ -209,14 +257,14 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                                 label: 'PLAY',
                                 icon: Icons.play_arrow_rounded,
                                 filled: true,
-                                onPressed: () => openMediaItem(context, item),
+                                onPressed: () => _playItemAndRefresh(context, item),
                               ),
                               secondaryAction: OrbitalChamferButton(
                                 label: 'INFO',
                                 filled: false,
-                                onPressed: () => openMediaItem(context, item),
+                                onPressed: () => _openItemAndRefresh(context, item),
                               ),
-                              onTap: () => openMediaItem(context, item),
+                              onTap: () => _openItemAndRefresh(context, item),
                             ),
                           );
                         },
@@ -289,9 +337,10 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                 child: _SectionRow(
                   title: t.home.continueWatching,
                   items: homeState.resumeItems,
-                  serverUrl: _serverUrl,
+                  serverUrl: activeServerUrl,
                   token: token,
                   titleIcon: Icons.play_circle_outline,
+                  onItemTap: (item) => _openItemAndRefresh(context, item),
                 ),
               ),
 
@@ -300,8 +349,12 @@ class _HomeTabState extends ConsumerState<HomeTab> {
               SliverToBoxAdapter(
                 child: _LibraryRow(
                   libraries: homeState.libraries,
-                  serverUrl: _serverUrl,
+                  libraryItems: homeState.libraryItems,
+                  libraryCounts: homeState.libraryCounts,
+                  serverUrl: activeServerUrl,
                   token: token,
+                  onLibraryTap: (lib) =>
+                      _openLibrary(context, lib, activeServerUrl, token),
                 ),
               ),
             // ── 分类筛选标签 ──
@@ -326,9 +379,12 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                   child: _SectionRow(
                     title: lib.name,
                     items: homeState.libraryItems[lib.id]!,
-                    serverUrl: _serverUrl,
+                    serverUrl: activeServerUrl,
                     token: token,
                     titleIcon: _iconForType(lib.collectionType),
+                    onItemTap: (item) => _openItemAndRefresh(context, item),
+                    onSeeAll: () =>
+                        _openLibrary(context, lib, activeServerUrl, token),
                   ),
                 ),
             ],
@@ -409,10 +465,11 @@ class _HomeTabState extends ConsumerState<HomeTab> {
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
+              ref.read(homeProvider.notifier).reset();
               await ref.read(authProvider.notifier).logout();
               if (context.mounted) {
-                Navigator.of(context).pushAndRemoveUntil(
-                  AetherPageRoute(page: const ServerSelectionScreen()),
+                Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+                  AetherPageRoute(page: const ServerSelectionScreen(autoLogin: false)),
                   (route) => false,
                 );
               }
@@ -447,6 +504,8 @@ class _SectionRow extends StatefulWidget {
   final String? serverUrl;
   final String? token;
   final IconData? titleIcon;
+  final ValueChanged<MediaItem>? onItemTap;
+  final VoidCallback? onSeeAll;
 
   const _SectionRow({
     required this.title,
@@ -454,6 +513,8 @@ class _SectionRow extends StatefulWidget {
     this.serverUrl,
     this.token,
     this.titleIcon,
+    this.onItemTap,
+    this.onSeeAll,
   });
 
   @override
@@ -488,25 +549,27 @@ class _SectionRowState extends State<_SectionRow> {
                 color: AppColors.celestialCyan,
               ),
               const SizedBox(width: 10),
-              Text(
-                widget.title,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textPrimary,
-                  letterSpacing: -0.2,
+              GestureDetector(
+                onTap: widget.onSeeAll,
+                child: Text(
+                  widget.title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                    letterSpacing: -0.2,
+                  ),
                 ),
               ),
               const Spacer(),
-              MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () {
-                    // TODO: 导航到库详情页
-                  },
-                  child: const _SeeAllButton(),
+              if (widget.onSeeAll != null)
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: widget.onSeeAll,
+                    child: const _SeeAllButton(),
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -531,7 +594,13 @@ class _SectionRowState extends State<_SectionRow> {
                   width: 152,
                   child: MediaCard(
                     item: item,
-                    onTap: () => openMediaItem(context, item),
+                    onTap: () {
+                      if (widget.onItemTap != null) {
+                        widget.onItemTap!(item);
+                      } else {
+                        openMediaItem(context, item);
+                      }
+                    },
                     imageHeaders: {
                       'X-Emby-Server': widget.serverUrl ?? '',
                       'X-Emby-Token': widget.token ?? '',
@@ -549,15 +618,21 @@ class _SectionRowState extends State<_SectionRow> {
 }
 
 // ══════════════════════════════════════════════════
-//  _LibraryRow — 媒体库快捷入口
+//  _LibraryRow — 媒体库快捷入口（带封面与点击进入）
 // ══════════════════════════════════════════════════
 class _LibraryRow extends StatefulWidget {
   final List<MediaFolder> libraries;
+  final Map<String, List<MediaItem>> libraryItems;
+  final Map<String, int> libraryCounts;
   final String? serverUrl;
   final String? token;
+  final ValueChanged<MediaFolder> onLibraryTap;
 
   const _LibraryRow({
     required this.libraries,
+    required this.libraryItems,
+    required this.libraryCounts,
+    required this.onLibraryTap,
     this.serverUrl,
     this.token,
   });
@@ -585,14 +660,14 @@ class _LibraryRowState extends State<_LibraryRow> {
         Padding(
           padding: EdgeInsets.fromLTRB(pad, 28, pad, 14),
           child: Row(
-            children: [
-              const Icon(
+            children: const [
+              Icon(
                 Icons.video_library,
                 size: 20,
                 color: AppColors.celestialCyan,
               ),
-              const SizedBox(width: 10),
-              const Text(
+              SizedBox(width: 10),
+              Text(
                 '媒体库',
                 style: TextStyle(
                   fontSize: 14,
@@ -605,7 +680,7 @@ class _LibraryRowState extends State<_LibraryRow> {
           ),
         ),
         SizedBox(
-          height: 80,
+          height: 112,
           child: ScrollArrows(
             scrollController: _scrollController,
             child: ListView.separated(
@@ -613,54 +688,114 @@ class _LibraryRowState extends State<_LibraryRow> {
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.symmetric(horizontal: pad),
               itemCount: widget.libraries.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
               itemBuilder: (context, index) {
                 final lib = widget.libraries[index];
-              return AetherCard.simple(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: AppColors.celestialCyan.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        _iconForType(lib.collectionType),
-                        color: AppColors.celestialCyan,
-                        size: 18,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                final coverUrl = ApiClient.libraryImageUrl(
+                  lib,
+                  fallbackItems: widget.libraryItems[lib.id],
+                  serverUrl: widget.serverUrl,
+                  token: widget.token,
+                  maxWidth: 480,
+                );
+                final count = widget.libraryCounts[lib.id];
+                final subtitle = count != null
+                    ? '${_typeLabel(lib.collectionType)} · $count'
+                    : _typeLabel(lib.collectionType);
+
+                return SizedBox(
+                  width: 206,
+                  child: AetherCard.simple(
+                    borderRadius: 12,
+                    padding: EdgeInsets.zero,
+                    onTap: () => widget.onLibraryTap(lib),
+                    child: Stack(
+                      fit: StackFit.expand,
                       children: [
-                        Text(
-                          lib.name,
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
+                        if (coverUrl.isNotEmpty)
+                          Image.network(
+                            coverUrl,
+                            fit: BoxFit.cover,
+                            headers: ApiClient.sanitizeImageHeaders(),
+                            errorBuilder: (_, __, ___) =>
+                                const SizedBox.shrink(),
+                          ),
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.black.withValues(
+                                  alpha: coverUrl.isNotEmpty ? 0.18 : 0.0,
+                                ),
+                                AppColors.deepVoid.withValues(alpha: 0.88),
+                              ],
+                              stops: const [0.15, 1.0],
+                            ),
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _typeLabel(lib.collectionType),
-                          style: const TextStyle(
-                            color: AppColors.textTertiary,
-                            fontSize: 11,
+                        Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: AppColors.deepVoid
+                                      .withValues(alpha: 0.65),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.12),
+                                    width: 0.5,
+                                  ),
+                                ),
+                                child: Icon(
+                                  _iconForType(lib.collectionType),
+                                  color: AppColors.celestialCyan,
+                                  size: 18,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      lib.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: AppColors.textPrimary,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 11,
+                                        fontFamily: 'DM Mono',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                  ],
-                ),
-              );
-            },
+                  ),
+                );
+              },
             ),
           ),
         ),
@@ -1000,6 +1135,7 @@ class _CategoryFilterBarState extends State<_CategoryFilterBar> {
 
     // 收集可用的分类类型
     final types = widget.libraries.map((l) => l.collectionType).toSet().toList();
+    if (types.length <= 1) return const SizedBox.shrink();
 
     return Padding(
       padding: EdgeInsets.fromLTRB(pad, 16, pad, 8),
@@ -1055,10 +1191,22 @@ class _CategoryFilterBarState extends State<_CategoryFilterBar> {
 
   String _typeLabel(String type) {
     switch (type) {
-      case 'movies': return '🎬 电影';
-      case 'tvshows': return '📺 电视剧';
-      case 'music': return '🎵 音乐';
-      default: return '📁 $type';
+      case 'movies':
+        return '🎬 电影';
+      case 'tvshows':
+        return '📺 电视剧';
+      case 'music':
+        return '🎵 音乐';
+      case 'boxsets':
+        return '📦 合集';
+      case 'homevideos':
+      case 'musicvideos':
+        return '🎞 视频';
+      case '':
+      case 'mixed':
+        return '📁 混合';
+      default:
+        return '📁 $type';
     }
   }
 }

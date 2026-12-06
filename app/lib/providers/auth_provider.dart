@@ -81,25 +81,23 @@ class AuthNotifier extends StateNotifier<AuthState> {
         serverUrl: normalizedUrl,
         userId: result.user.id,
         userName: result.user.name,
+        serverName: result.server.serverName,
+        serverId: result.server.id,
       );
 
+      final serverIdKey = '${normalizedUrl}_$username';
       if (remember) {
-        final existing = _savedServers.state.where(
-          (s) => ApiClient.normalizeServerUrl(s.serverUrl) == normalizedUrl && s.username == username,
+        final server = SavedServer(
+          id: serverIdKey,
+          serverUrl: normalizedUrl,
+          username: username,
+          serverName: result.server.serverName,
+          userId: result.user.id,
+          lastLoginAt: DateTime.now(),
         );
-        if (existing.isEmpty) {
-          final server = SavedServer(
-            id: '${normalizedUrl}_$username',
-            serverUrl: normalizedUrl,
-            username: username,
-            serverName: result.server.serverName,
-            userId: result.user.id,
-            lastLoginAt: DateTime.now(),
-          );
-          await _savedServers.addServer(server, password);
-        } else {
-          await _savedServers.updateLastLogin(existing.first.id);
-        }
+        await _savedServers.addServer(server, password);
+      } else {
+        await _savedServers.updateLastLogin(serverIdKey);
       }
 
       state = state.copyWith(
@@ -143,6 +141,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
     final userId = await _storageService.getUserId() ?? '';
     final userName = await _storageService.getUserName() ?? '';
+    final savedServerName = await _storageService.getServerName() ?? '';
+    final savedServerId = await _storageService.getServerId() ?? '';
 
     try {
       final normalizedUrl = ApiClient.normalizeServerUrl(serverUrl);
@@ -153,6 +153,18 @@ class AuthNotifier extends StateNotifier<AuthState> {
         userId: userId,
       );
 
+      var resolvedServerName = savedServerName;
+      var resolvedServerId = savedServerId;
+      if (resolvedServerName.isEmpty) {
+        try {
+          final info = await _apiClient.testConnection(normalizedUrl);
+          resolvedServerName = info.serverName;
+          resolvedServerId = info.id;
+        } catch (_) {
+          resolvedServerName = Uri.tryParse(normalizedUrl)?.host ?? 'Emby';
+        }
+      }
+
       state = state.copyWith(
         authResult: AuthResult(
           token: token,
@@ -160,7 +172,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
             id: userId,
             name: profile['Name'] as String? ?? userName,
           ),
-          server: ServerInfo(serverName: 'Saved Server', version: '', id: ''),
+          server: ServerInfo(
+            serverName: resolvedServerName,
+            version: '',
+            id: resolvedServerId,
+          ),
+          serverUrl: normalizedUrl,
         ),
         clearError: true,
       );

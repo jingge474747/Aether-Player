@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kTouchSlop;
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
 
@@ -53,7 +54,8 @@ class _ScrollArrowsState extends State<ScrollArrows> {
   bool _canScrollLeft = false;
   bool _canScrollRight = false;
 
-  // 拖拽状态
+  // 鼠标拖拽状态（仅限鼠标左键且超过移动阈值后激活，避免干扰触屏滑动与箭头/卡片点击）
+  bool _pointerDown = false;
   bool _isDragging = false;
   double _dragStartX = 0;
   double _dragStartScrollOffset = 0;
@@ -131,15 +133,23 @@ class _ScrollArrowsState extends State<ScrollArrows> {
   // ── 鼠标拖拽处理 ──
 
   void _onDragStart(PointerDownEvent event) {
-    _isDragging = true;
+    if (event.kind != PointerDeviceKind.mouse) return;
+    if (!widget.scrollController.hasClients) return;
+    _pointerDown = true;
+    _isDragging = false;
     _dragStartX = event.position.dx;
     _dragStartScrollOffset = widget.scrollController.offset;
   }
 
   void _onDragMove(PointerMoveEvent event) {
-    if (!_isDragging) return;
+    if (!_pointerDown || event.kind != PointerDeviceKind.mouse) return;
+    if (!widget.scrollController.hasClients) return;
     final dx = event.position.dx - _dragStartX;
-    final newOffset = (_dragStartScrollOffset - dx * 1.5).clamp(
+    if (!_isDragging) {
+      if (dx.abs() < kTouchSlop) return;
+      setState(() => _isDragging = true);
+    }
+    final newOffset = (_dragStartScrollOffset - dx * 1.2).clamp(
       widget.scrollController.position.minScrollExtent,
       widget.scrollController.position.maxScrollExtent,
     );
@@ -147,11 +157,17 @@ class _ScrollArrowsState extends State<ScrollArrows> {
   }
 
   void _onDragEnd(PointerUpEvent event) {
-    _isDragging = false;
+    _pointerDown = false;
+    if (_isDragging) {
+      setState(() => _isDragging = false);
+    }
   }
 
   void _onDragCancel(PointerCancelEvent event) {
-    _isDragging = false;
+    _pointerDown = false;
+    if (_isDragging) {
+      setState(() => _isDragging = false);
+    }
   }
 
   @override

@@ -130,18 +130,21 @@ void main() {
       expect(subpathUri.queryParameters['api_key'], 'tok-123');
     });
 
-    test('getTranscodeStreamUrl 与 getVideoStreamUrl 均透传 MediaSourceId', () async {
+    test('getTranscodeStreamUrl 与 getVideoStreamUrl 均透传 MediaSourceId 并走可拖动 HLS', () async {
       final api = ApiClient();
       final transcodeUrl = await api.getTranscodeStreamUrl(
         'item-99',
         maxBitrate: 10000000,
         maxHeight: 720,
         mediaSourceId: 'ms-4k-mkv',
+        playSessionId: 'ps-1',
         serverUrl: 'https://emby.example.com:8920',
         token: 'tok-123',
       );
       final transcodeUri = Uri.parse(transcodeUrl);
+      expect(transcodeUri.path, '/Videos/item-99/master.m3u8');
       expect(transcodeUri.queryParameters['MediaSourceId'], 'ms-4k-mkv');
+      expect(transcodeUri.queryParameters['PlaySessionId'], 'ps-1');
       expect(transcodeUri.queryParameters['MaxHeight'], '720');
       expect(transcodeUri.queryParameters['MaxStreamingBitrate'], '10000000');
 
@@ -156,6 +159,53 @@ void main() {
       expect(directUri.path, '/Videos/item-99/stream.mkv');
       expect(directUri.queryParameters['MediaSourceId'], 'ms-4k-mkv');
       expect(directUri.queryParameters['Static'], 'true');
+    });
+
+    test('libraryImageUrl 优先用库自身封面，缺失时回退到库内条目剧照', () {
+      final libWithCover = MediaFolder(
+        id: 'lib-1',
+        name: '电影库',
+        collectionType: 'movies',
+        primaryImageTag: 'tag-1',
+      );
+      final ownUrl = ApiClient.libraryImageUrl(libWithCover);
+      expect(Uri.parse(ownUrl).path, '/Items/lib-1/Images/Primary');
+
+      final libWithoutCover = MediaFolder(
+        id: 'lib-2',
+        name: '番剧综合',
+        collectionType: '',
+      );
+      expect(libWithoutCover.itemType, 'Movie,Series,Video');
+      final fallbackUrl = ApiClient.libraryImageUrl(
+        libWithoutCover,
+        fallbackItems: [
+          MediaItem(
+            id: 'ep-10',
+            name: '第 1 话',
+            type: 'Episode',
+            parentBackdropItemId: 'series-88',
+            parentBackdropImageTag: 'bd-tag',
+          ),
+        ],
+      );
+      expect(Uri.parse(fallbackUrl).path, '/Items/series-88/Images/Backdrop');
+    });
+
+    test('heroImageUrl 与 posterImageUrl 自动为单集回退所属剧集封面避免 404', () {
+      final strmEpisode = MediaItem.fromJson({
+        'Id': 'ep-1',
+        'Name': '第 1 集',
+        'Type': 'Episode',
+        'SeriesId': 'ser-1',
+        'SeriesPrimaryImageTag': 'ser-primary',
+        'ParentBackdropItemId': 'ser-1',
+        'ParentBackdropImageTags': ['ser-backdrop'],
+      });
+      final hero = ApiClient.heroImageUrl(strmEpisode);
+      final poster = ApiClient.posterImageUrl(strmEpisode);
+      expect(Uri.parse(hero).path, '/Items/ser-1/Images/Backdrop');
+      expect(Uri.parse(poster).path, '/Items/ser-1/Images/Primary');
     });
   });
 }

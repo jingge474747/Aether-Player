@@ -281,6 +281,10 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   /// 当前播放的媒体源信息（用于画质选择器）
   MediaSourceInfo? _currentMediaSource;
 
+  /// 流加载后待应用的预选音轨/字幕轨道（等待 media_kit 异步探测完轨道后触发）
+  int? _pendingAudioTrack;
+  int? _pendingSubtitleTrack;
+
   PlayerController({
     required this.serverUrl,
     required this.token,
@@ -366,7 +370,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _syncTracks();
   }
 
-  /// 同步引擎的轨道信息到 UI 状态
+  /// 同步引擎的轨道信息到 UI 状态，并在轨道首次就绪时应用预选轨道
   void _syncTracks() {
     if (!mounted) return;
     final audioTracks = _engine.audioTracks;
@@ -378,6 +382,18 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         currentAudioTrack: _engine.currentAudioTrackIndex,
         currentSubtitleTrack: _engine.currentSubtitleTrackIndex,
       );
+    }
+
+    if (_pendingAudioTrack != null && audioTracks.isNotEmpty) {
+      final target = _pendingAudioTrack!;
+      _pendingAudioTrack = null;
+      unawaited(selectAudioTrack(target));
+    }
+    if (_pendingSubtitleTrack != null &&
+        (_pendingSubtitleTrack! < 0 || subtitleTracks.isNotEmpty)) {
+      final target = _pendingSubtitleTrack!;
+      _pendingSubtitleTrack = null;
+      unawaited(selectSubtitleTrack(target));
     }
   }
 
@@ -436,14 +452,27 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     String title = '',
     int startAtMs = 0,
     String? mediaSourceId,
+    int? initialAudioTrack,
+    int? initialSubtitleTrack,
   }) async {
     try {
+      _pendingAudioTrack = initialAudioTrack;
+      _pendingSubtitleTrack = initialSubtitleTrack;
+
       state = state.copyWith(
         error: null,
         title: title,
         itemId: itemId,
+        position: Duration.zero,
+        duration: Duration.zero,
+        audioTracks: const [],
+        subtitleTracks: const [],
+        currentAudioTrack: 0,
+        currentSubtitleTrack: -1,
         selectedMaxHeight: null,
         selectedMaxBitrate: null,
+        bufferedPosition: null,
+        bufferingPercent: null,
       );
 
       // ── 第 1 步：获取完整播放信息 ──
@@ -654,6 +683,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         maxBitrate: maxBitrate,
         maxHeight: maxHeight,
         mediaSourceId: activeMediaSourceId,
+        playSessionId: state.playSessionId,
         serverUrl: serverUrl,
         token: token,
       );
@@ -859,8 +889,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     if (index >= _externalSubtitles.length) return;
 
     final stream = _externalSubtitles[index];
-    final url = _resolveEmbyUrl(stream.deliveryUrl);
-    if (url == null) return;
+    final url = ApiClient.resolveEmbyUrl(
+      serverUrl,
+      stream.deliveryUrl,
+      token: token,
+    );
+    if (url.isEmpty) return;
 
     await _engine.loadExternalSubtitle(
       url,
@@ -869,22 +903,6 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     );
     if (!mounted) return;
     state = state.copyWith(currentSubtitleTrack: index);
-  }
-
-  /// Emby 的 DeliveryUrl 可能是相对路径，需拼上真实服务器地址。
-  ///
-  /// 注意 [serverUrl] 存的是 Emby 服务器地址而非本地代理地址，
-  /// 播放器需要能直接访问该地址取回字幕文件。
-  String? _resolveEmbyUrl(String deliveryUrl) {
-    if (deliveryUrl.isEmpty) return null;
-    if (deliveryUrl.startsWith('http://') ||
-        deliveryUrl.startsWith('https://')) {
-      return deliveryUrl;
-    }
-    final base = serverUrl.endsWith('/')
-        ? serverUrl.substring(0, serverUrl.length - 1)
-        : serverUrl;
-    return base + (deliveryUrl.startsWith('/') ? deliveryUrl : '/$deliveryUrl');
   }
 
   /// Load an external subtitle from a URL (for subtitles with DeliveryMethod == 'External' ).

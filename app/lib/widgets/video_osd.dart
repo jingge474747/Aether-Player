@@ -899,9 +899,7 @@ class VideoOsd extends StatelessWidget {
                       contentPadding:
                           const EdgeInsets.symmetric(horizontal: 4),
                       title: Text(
-                        entry.value.title.isNotEmpty
-                            ? entry.value.title
-                            : '轨道 ${entry.key + 1}',
+                        entry.value.displayTitle,
                         style: TextStyle(
                           color: isSelected
                               ? AppColors.celestialCyan
@@ -969,9 +967,7 @@ class VideoOsd extends StatelessWidget {
                       contentPadding:
                           const EdgeInsets.symmetric(horizontal: 4),
                       title: Text(
-                        entry.value.title.isNotEmpty
-                            ? entry.value.title
-                            : '轨道 ${entry.key + 1}',
+                        entry.value.displayTitle,
                         style: TextStyle(
                           color: isSelected
                               ? AppColors.celestialCyan

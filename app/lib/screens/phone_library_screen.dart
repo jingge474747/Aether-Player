@@ -5,6 +5,7 @@ import '../theme/app_breakpoints.dart';
 import '../models/media_models.dart';
 import '../providers/home_provider.dart';
 import '../providers/auth_provider.dart';
+import '../services/api_client.dart';
 import '../utils/media_navigation.dart';
 import '../widgets/aether_page_route.dart';
 import '../widgets/media_card.dart';
@@ -47,11 +48,26 @@ class _PhoneLibraryScreenState extends ConsumerState<PhoneLibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final homeState = ref.watch(homeProvider);
+    final authResult = ref.watch(authProvider).authResult;
+    final activeServerUrl = authResult?.serverUrl.isNotEmpty == true
+        ? authResult!.serverUrl
+        : (_serverUrl ?? ApiClient.activeServerUrl);
+    final activeToken = authResult?.token ?? _token;
     final pad = AetherBreakpoints.pagePadding(context);
-    return _buildLibraryGrid(homeState, pad);
+    return _buildLibraryGrid(
+      homeState,
+      pad,
+      serverUrl: activeServerUrl,
+      token: activeToken,
+    );
   }
 
-  Widget _buildLibraryGrid(HomeState homeState, double pad) {
+  Widget _buildLibraryGrid(
+    HomeState homeState,
+    double pad, {
+    required String serverUrl,
+    required String? token,
+  }) {
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
@@ -80,7 +96,13 @@ class _PhoneLibraryScreenState extends ConsumerState<PhoneLibraryScreen> {
             ),
             delegate: SliverChildBuilderDelegate((context, index) {
               final lib = homeState.libraries[index];
-              return _buildLibCard(lib, homeState.libraryCounts[lib.id]);
+              return _buildLibCard(
+                lib,
+                homeState.libraryCounts[lib.id],
+                fallbackItems: homeState.libraryItems[lib.id],
+                serverUrl: serverUrl,
+                token: token,
+              );
             }, childCount: homeState.libraries.length),
           ),
         ),
@@ -106,7 +128,13 @@ class _PhoneLibraryScreenState extends ConsumerState<PhoneLibraryScreen> {
   }
 
   /// [itemCount] 为该库的条目总数，null 表示尚未加载到
-  Widget _buildLibCard(MediaFolder lib, int? itemCount) {
+  Widget _buildLibCard(
+    MediaFolder lib,
+    int? itemCount, {
+    List<MediaItem>? fallbackItems,
+    required String serverUrl,
+    required String? token,
+  }) {
     // 根据库类型选择图标和颜色
     IconData icon;
     Color color;
@@ -128,76 +156,94 @@ class _PhoneLibraryScreenState extends ConsumerState<PhoneLibraryScreen> {
         color = AppColors.celestialCyan;
     }
 
+    final coverUrl = ApiClient.libraryImageUrl(
+      lib,
+      fallbackItems: fallbackItems,
+      serverUrl: serverUrl,
+      token: token,
+      maxWidth: 600,
+    );
+
     return _HoverableLibCard(
       onTap: () {
         Navigator.of(context).push(
           AetherPageRoute(
             page: LibraryContentPage(
               lib: lib,
-              serverUrl: _serverUrl,
-              token: _token,
+              serverUrl: serverUrl,
+              token: token,
             ),
           ),
         );
       },
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppColors.radiusLg),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [AppColors.nebulaDark, AppColors.stardust],
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppColors.radiusLg),
+        child: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [AppColors.nebulaDark, AppColors.stardust],
+            ),
           ),
-        ),
-        child: Stack(
-          children: [
-            // 渐变遮罩
-            Positioned.fill(
-              child: Container(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 媒体库封面（优先 Emby 库合集封面，缺失时回退到库内首项剧照/海报）
+              if (coverUrl.isNotEmpty)
+                Image.network(
+                  coverUrl,
+                  fit: BoxFit.cover,
+                  headers: ApiClient.sanitizeImageHeaders(),
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                ),
+              // 渐变遮罩（确保底部库名与数量清晰可读）
+              DecoratedBox(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppColors.radiusLg),
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      Colors.transparent,
-                      AppColors.deepVoid.withValues(alpha: 0.6),
+                      Colors.black.withValues(alpha: 0.12),
+                      AppColors.deepVoid.withValues(alpha: 0.85),
                     ],
-                    stops: const [0.3, 1.0],
+                    stops: const [0.2, 1.0],
                   ),
                 ),
               ),
-            ),
-            // 内容
-            Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(icon, color: color.withValues(alpha: 0.8), size: 26),
-                  const SizedBox(height: 4),
-                  Text(
-                    lib.name,
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 16.1,
-                      fontWeight: FontWeight.w700,
+              // 内容
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(icon, color: color.withValues(alpha: 0.9), size: 26),
+                    const SizedBox(height: 4),
+                    Text(
+                      lib.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 16.1,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    _libCountLabel(lib.collectionType, itemCount),
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 11,
-                      fontFamily: 'DM Mono',
+                    const SizedBox(height: 2),
+                    Text(
+                      _libCountLabel(lib.collectionType, itemCount),
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 11,
+                        fontFamily: 'DM Mono',
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -221,11 +267,20 @@ enum _LibrarySort {
 class LibraryContentPage extends ConsumerStatefulWidget {
   final MediaFolder lib;
 
-  /// 远端 Emby 地址（用于图片请求头）；为空时回退到存储读取
+  /// 远端 Emby 地址；为空时回退到活跃会话或存储读取
   final String? serverUrl;
   final String? token;
 
-  const LibraryContentPage({super.key, required this.lib, this.serverUrl, this.token});
+  /// 当作为侧边栏根页挂载时的自定义返回回调（避免 pop 掉嵌套 Navigator 的唯一根路由）
+  final VoidCallback? onBack;
+
+  const LibraryContentPage({
+    super.key,
+    required this.lib,
+    this.serverUrl,
+    this.token,
+    this.onBack,
+  });
 
   @override
   ConsumerState<LibraryContentPage> createState() =>
@@ -270,6 +325,7 @@ class _LibraryContentPageState extends ConsumerState<LibraryContentPage> {
     try {
       final auth = ref.read(authProvider).authResult;
       final embyUrl =
+          (auth?.serverUrl.isNotEmpty == true ? auth!.serverUrl : null) ??
           _embyServerUrl ??
           await ref.read(storageServiceProvider).getServerUrl();
       if (auth == null || embyUrl == null) {
@@ -317,7 +373,7 @@ class _LibraryContentPageState extends ConsumerState<LibraryContentPage> {
       setState(() {
         _loading = false;
         _items = const [];
-        _error = '无法加载媒体库内容，请检查 aether-server 是否运行';
+        _error = '无法加载媒体库内容，请检查网络连接或 Emby 服务器状态';
       });
     }
   }
@@ -336,6 +392,8 @@ class _LibraryContentPageState extends ConsumerState<LibraryContentPage> {
 
   @override
   Widget build(BuildContext context) {
+    final canGoBack = widget.onBack != null || Navigator.of(context).canPop();
+
     return Scaffold(
       backgroundColor: AppColors.deepVoid,
       body: SafeArea(
@@ -346,24 +404,32 @@ class _LibraryContentPageState extends ConsumerState<LibraryContentPage> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
               child: Row(
                 children: [
-                  GestureDetector(
-                    onTap: () => Navigator.of(context).pop(),
-                    child: Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: AppColors.nebulaDark,
-                        borderRadius: BorderRadius.circular(AppColors.radiusSm),
-                        border: Border.all(color: AppColors.borderSubtle),
-                      ),
-                      child: const Icon(
-                        Icons.arrow_back_rounded,
-                        color: AppColors.textSecondary,
-                        size: 18,
+                  if (canGoBack) ...[
+                    GestureDetector(
+                      onTap: () {
+                        if (widget.onBack != null) {
+                          widget.onBack!();
+                        } else {
+                          Navigator.of(context).maybePop();
+                        }
+                      },
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: AppColors.nebulaDark,
+                          borderRadius: BorderRadius.circular(AppColors.radiusSm),
+                          border: Border.all(color: AppColors.borderSubtle),
+                        ),
+                        child: const Icon(
+                          Icons.arrow_back_rounded,
+                          color: AppColors.textSecondary,
+                          size: 18,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
+                    const SizedBox(width: 12),
+                  ],
                   Expanded(
                     child: Text(
                       widget.lib.name,

@@ -13,6 +13,7 @@ import '../providers/auth_provider.dart';
 import '../services/api_client.dart';
 import '../widgets/aether_page_route.dart';
 import 'episode_detail_screen.dart';
+import 'player_page.dart';
 
 /// 剧集总览页 - 展示 TV 系列的所有季与集
 ///
@@ -35,6 +36,7 @@ class SeriesDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
+  MediaItem? _detailSeries;
   List<MediaItem> _seasons = [];
   List<MergedEpisode> _episodes = [];
   String? _selectedSeasonId;
@@ -42,10 +44,7 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
   bool _loadingEpisodes = false;
   String _embyServerUrl = '';
 
-  /// Emby 服务器地址是否已读取完毕。
-  /// 图片请求依赖它作为 X-Emby-Server 头，就绪前渲染会导致图片永久失败
-  bool _contextLoaded = false;
-
+  MediaItem get _series => _detailSeries ?? widget.series;
 
   @override
   void initState() {
@@ -56,38 +55,58 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
   // ── Data loading ──────────────────────────────────────────────
 
   Future<void> _loadSeasons() async {
-    final token = ref.read(authProvider).authResult?.token;
-    final serverUrl = await ref.read(storageServiceProvider).getServerUrl();
+    final auth = ref.read(authProvider).authResult;
+    final token = auth?.token;
+    final serverUrl = (auth?.serverUrl.isNotEmpty == true)
+        ? auth!.serverUrl
+        : await ref.read(storageServiceProvider).getServerUrl();
 
-    // 无论后续能否加载，都要标记上下文已就绪：
-    // 若在此提前 return 而不置位，build 的门控会永远停在加载态
     if (mounted) {
       setState(() {
-        _embyServerUrl = serverUrl ?? '';
-        _contextLoaded = true;
+        _embyServerUrl = serverUrl ?? ApiClient.activeServerUrl;
         _loadingSeasons = true;
       });
     }
 
-    if (token == null || serverUrl == null) return;
+    if (token == null || serverUrl == null || serverUrl.isEmpty) {
+      if (mounted) setState(() => _loadingSeasons = false);
+      return;
+    }
+
+    final userId = auth?.user.id ?? '';
+    // 并行拉取剧集完整元数据（简介、演职员、季数、连载状态）与季列表
+    final api = ref.read(apiClientProvider);
+    api
+        .getItemDetail(
+          serverUrl: serverUrl,
+          token: token,
+          userId: userId,
+          itemId: widget.series.id,
+        )
+        .then((detail) {
+          if (mounted) setState(() => _detailSeries = detail);
+        })
+        .catchError((_) {});
 
     try {
-      final userId = ref.read(authProvider).authResult?.user.id ?? '';
-      final result = await ref
-          .read(apiClientProvider)
-          .getSeasons(
-            serverUrl: serverUrl,
-            token: token,
-            userId: userId,
-            seriesId: widget.series.id,
-          );
+      final result = await api.getSeasons(
+        serverUrl: serverUrl,
+        token: token,
+        userId: userId,
+        seriesId: widget.series.id,
+      );
       if (!mounted) return;
       setState(() {
         _seasons = result.items;
         _loadingSeasons = false;
       });
       if (_seasons.isNotEmpty) {
-        _loadEpisodes(_seasons.first.id);
+        // 默认优先选中第 1 季（indexNumber > 0），避免把 Specials (Season 0) 当首屏
+        final preferred = _seasons.firstWhere(
+          (s) => s.indexNumber > 0,
+          orElse: () => _seasons.first,
+        );
+        _loadEpisodes(preferred.id);
       }
     } catch (_) {
       if (mounted) setState(() => _loadingSeasons = false);
@@ -126,41 +145,49 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
 
   // ── Navigation ────────────────────────────────────────────────
 
-  void _onEpisodeTap(MediaItem episode) {
-    Navigator.of(context).push(
+  Future<void> _onEpisodeTap(MediaItem episode) async {
+    await Navigator.of(context).push(
       AetherPageRoute(
         page: EpisodeDetailScreen(item: episode),
         type: AetherTransitionType.slideFromRight,
       ),
     );
+    if (mounted && _selectedSeasonId != null) {
+      _loadEpisodes(_selectedSeasonId!);
+    }
+  }
+
+  Future<void> _playEpisodeDirect(MediaItem episode) async {
+    final ud = episode.userData;
+    final startAtMs = (ud != null && ud.playbackPositionTicks > 0 && !ud.played)
+        ? ud.playbackPositionTicks ~/ 10000
+        : 0;
+    await Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (_) => PlayerPage(
+          itemId: episode.id,
+          title: episode.displayTitle,
+          startAtMs: startAtMs,
+          seriesId: episode.seriesId.isNotEmpty
+              ? episode.seriesId
+              : widget.series.id,
+          seasonId: episode.seasonId.isNotEmpty
+              ? episode.seasonId
+              : _selectedSeasonId,
+        ),
+      ),
+    );
+    if (mounted && _selectedSeasonId != null) {
+      _loadEpisodes(_selectedSeasonId!);
+    }
   }
 
   // ── Build ─────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final series = widget.series;
-    final token = ref.read(authProvider).authResult?.token;
-
-    // 图片请求依赖 X-Emby-Server 头指向真实 Emby 地址，而该值是异步读取的，
-    // 首帧为空串。带空头的请求会被本地代理拒绝（502），而 NetworkImage 的
-    // 相等性只比较 url 与 scale、不含 headers，地址补上后也不会重新解析，
-    // 图片将永久停留在失败态。故在就绪前不渲染任何图片内容。
-    if (!_contextLoaded) {
-      return const Scaffold(
-        backgroundColor: AppColors.seriesBg,
-        body: Center(
-          child: SizedBox(
-            width: 28,
-            height: 28,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: AppColors.celestialCyan,
-            ),
-          ),
-        ),
-      );
-    }
+    final series = _series;
+    final token = ref.watch(authProvider).authResult?.token;
 
     return Scaffold(
       backgroundColor: AppColors.seriesBg,
@@ -199,13 +226,14 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
                       borderRadius: BorderRadius.circular(AppColors.radiusLg),
                       child: series.hasPrimaryImage
                           ? Image.network(
-                              ApiClient.imageProxyUrl(series.id, maxWidth: 400),
+                              ApiClient.directImageUrl(
+                                series.id,
+                                serverUrl: _embyServerUrl,
+                                token: token,
+                                maxWidth: 400,
+                              ),
                               fit: BoxFit.cover,
-                              headers: {
-                                'Accept': 'image/*',
-                                'X-Emby-Token': token ?? '',
-                                'X-Emby-Server': _embyServerUrl,
-                              },
+                              headers: ApiClient.sanitizeImageHeaders(),
                               errorBuilder: (_, __, ___) => Container(
                                 color: AppColors.cardBg,
                                 child: const Center(
@@ -273,24 +301,27 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
                     children: [
                       if (series.hasBackdrop)
                         Image.network(
-                          ApiClient.imageProxyUrl(series.id, type: 'Backdrop', maxWidth: 800),
+                          ApiClient.directImageUrl(
+                            series.id,
+                            serverUrl: _embyServerUrl,
+                            token: token,
+                            type: 'Backdrop',
+                            maxWidth: 960,
+                          ),
                           fit: BoxFit.cover,
-                          headers: {
-                            'Accept': 'image/*',
-                            'X-Emby-Token': token ?? '',
-                            'X-Emby-Server': _embyServerUrl,
-                          },
+                          headers: ApiClient.sanitizeImageHeaders(),
                           errorBuilder: (_, __, ___) => _heroFallback(),
                         )
                       else if (series.hasPrimaryImage)
                         Image.network(
-                          ApiClient.imageProxyUrl(series.id, maxWidth: 600),
+                          ApiClient.directImageUrl(
+                            series.id,
+                            serverUrl: _embyServerUrl,
+                            token: token,
+                            maxWidth: 600,
+                          ),
                           fit: BoxFit.cover,
-                          headers: {
-                            'Accept': 'image/*',
-                            'X-Emby-Token': token ?? '',
-                            'X-Emby-Server': _embyServerUrl,
-                          },
+                          headers: ApiClient.sanitizeImageHeaders(),
                           errorBuilder: (_, __, ___) => _heroFallback(),
                         )
                       else
@@ -506,7 +537,7 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
             ),
           const SizedBox(height: 20),
 
-          // Play button —— 按进度选集，而非固定播第一集
+          // Play button —— 按进度选集并直接进入全屏播放
           if (_resumeTarget != null)
             PillButton(
               icon: Icons.play_arrow_rounded,
@@ -517,7 +548,8 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
                   : (_resumeLabel.isNotEmpty ? '播放 $_resumeLabel' : '播放'),
               backgroundColor: AppColors.playMint,
               showMenuIcon: false,
-              onPressed: () => _onEpisodeTap(_resumeTarget!.episode.primary),
+              onPressed: () =>
+                  _playEpisodeDirect(_resumeTarget!.episode.primary),
             ),
         ],
       ),
@@ -872,6 +904,7 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
                   name: actor.name,
                   role: actor.role,
                   personId: actor.id,
+                  hasImage: actor.hasImage,
                   token: token,
                   embyServerUrl: _embyServerUrl,
                   index: index,
@@ -962,12 +995,7 @@ class _EpisodeTileState extends State<_EpisodeTile> {
                           ? Image.network(
                               imageUrl,
                               fit: BoxFit.cover,
-                              headers: widget.token != null
-                                  ? {
-                                      'X-Emby-Token': widget.token!,
-                                      'X-Emby-Server': widget.embyServerUrl,
-                                    }
-                                  : null,
+                              headers: ApiClient.sanitizeImageHeaders(),
                               errorBuilder: (_, __, ___) => _thumbPlaceholder(),
                             )
                           : _thumbPlaceholder(),
@@ -1147,6 +1175,7 @@ class _CastMember extends StatelessWidget {
   final String name;
   final String? role;
   final String? personId;
+  final bool hasImage;
   final String? token;
   final String embyServerUrl;
   final int index;
@@ -1163,6 +1192,7 @@ class _CastMember extends StatelessWidget {
     required this.name,
     this.role,
     this.personId,
+    this.hasImage = false,
     this.token,
     required this.embyServerUrl,
     this.index = 0,
@@ -1180,19 +1210,19 @@ class _CastMember extends StatelessWidget {
           CircleAvatar(
             radius: 29,
             backgroundColor: AppColors.cardBg,
-            child: personId != null && personId!.isNotEmpty
+            child: personId != null && personId!.isNotEmpty && hasImage
                 ? ClipOval(
                     child: Image.network(
-                      ApiClient.imageProxyUrl(personId!, maxWidth: 80),
+                      ApiClient.directImageUrl(
+                        personId!,
+                        serverUrl: embyServerUrl,
+                        token: token,
+                        maxWidth: 120,
+                      ),
                       width: 58,
                       height: 58,
                       fit: BoxFit.cover,
-                      headers: token != null
-                          ? {
-                              'X-Emby-Token': token!,
-                              'X-Emby-Server': embyServerUrl,
-                            }
-                          : null,
+                      headers: ApiClient.sanitizeImageHeaders(),
                       errorBuilder: (_, __, ___) => _gradientFallback(gradient),
                     ),
                   )

@@ -61,19 +61,17 @@ class _MediaCardState extends State<MediaCard>
     final item = widget.item;
     final headerServer = widget.imageHeaders['X-Emby-Server'] ?? '';
     final headerToken = widget.imageHeaders['X-Emby-Token'];
-    final imageUrl = identical(widget.imageUrlBuilder, ApiClient.imageProxyUrl) &&
-            headerServer.isNotEmpty
-        ? ApiClient.directImageUrl(
-            item.id,
-            serverUrl: headerServer,
+    final imageUrl = identical(widget.imageUrlBuilder, ApiClient.imageProxyUrl)
+        ? ApiClient.posterImageUrl(
+            item,
+            serverUrl: headerServer.isNotEmpty ? headerServer : null,
             token: headerToken,
-            type: 'Primary',
-            maxWidth: 300,
+            maxWidth: 320,
           )
         : widget.imageUrlBuilder(
             item.id,
             type: 'Primary',
-            maxWidth: 300,
+            maxWidth: 320,
           );
 
     return MouseRegion(
@@ -240,11 +238,8 @@ class _PosterSection extends StatelessWidget {
     this.aspectRatio,
   });
 
-  /// 代理转发所需的服务器地址是否就绪。
-  ///
-  /// 未就绪时不能发请求：会被代理拒绝(502)，而 `NetworkImage` 的相等性
-  /// 只比较 url 与 scale、不含 headers，首帧失败后即使补上头也不会重新解析。
-  bool get _serverReady => (headers['X-Emby-Server'] ?? '').isNotEmpty;
+  bool get _hasRenderableImage =>
+      imageUrl.isNotEmpty && item.preferredPosterTarget != null;
 
   @override
   Widget build(BuildContext context) {
@@ -261,7 +256,7 @@ class _PosterSection extends StatelessWidget {
           Container(
             width: double.infinity,
             color: AppColors.stardust,
-            child: item.hasPrimaryImage && _serverReady && imageUrl.isNotEmpty
+            child: _hasRenderableImage
                 ? Image.network(
                     imageUrl,
                     fit: BoxFit.cover,
@@ -423,8 +418,7 @@ class SearchHintCard extends StatelessWidget {
     final theme = Theme.of(context);
     final headerServer = imageHeaders['X-Emby-Server'] ?? '';
     final headerToken = imageHeaders['X-Emby-Token'];
-    final imageUrl = identical(imageUrlBuilder, ApiClient.imageProxyUrl) &&
-            headerServer.isNotEmpty
+    final imageUrl = identical(imageUrlBuilder, ApiClient.imageProxyUrl)
         ? ApiClient.directImageUrl(
             hint.id,
             serverUrl: headerServer,
@@ -433,7 +427,7 @@ class SearchHintCard extends StatelessWidget {
             maxWidth: 200,
           )
         : imageUrlBuilder(hint.id, type: 'Primary', maxWidth: 200);
-    final serverReady = headerServer.isNotEmpty && imageUrl.isNotEmpty;
+    final serverReady = imageUrl.isNotEmpty;
 
     return ListTile(
       leading: ClipRRect(

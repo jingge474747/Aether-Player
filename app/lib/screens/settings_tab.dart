@@ -6,6 +6,7 @@ import '../providers/home_provider.dart';
 import '../providers/saved_servers_provider.dart';
 import '../providers/locale_provider.dart';
 import '../providers/settings_provider.dart';
+import '../services/api_client.dart';
 import '../theme/app_colors.dart';
 import '../services/settings_service.dart';
 import '../theme/app_breakpoints.dart';
@@ -82,14 +83,18 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final serverName = authState.authResult?.server.serverName ?? '';
     final userName = authState.authResult?.user.name ?? '';
     final savedServers = ref.watch(savedServersProvider);
-    final currentSavedServerId = savedServers
-        .where((s) => s.userId == authState.authResult?.user.id)
-        .map((s) => s.id)
-        .firstOrNull ?? '';
-    final serverUrl = savedServers
-        .where((s) => s.userId == authState.authResult?.user.id)
-        .map((s) => s.serverUrl)
-        .firstOrNull ?? '';
+    final activeUrl = ApiClient.normalizeServerUrl(
+      authState.authResult?.serverUrl ?? ApiClient.activeServerUrl,
+    );
+    final currentUserId = authState.authResult?.user.id ?? '';
+    final matchedServer = savedServers
+            .where((s) =>
+                ApiClient.normalizeServerUrl(s.serverUrl) == activeUrl &&
+                s.userId == currentUserId)
+            .firstOrNull ??
+        savedServers.where((s) => s.userId == currentUserId).firstOrNull;
+    final currentSavedServerId = matchedServer?.id ?? '';
+    final serverUrl = matchedServer?.serverUrl ?? activeUrl;
 
     return CustomScrollView(
       slivers: [
@@ -177,15 +182,20 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                                   TextButton(
                                     onPressed: () async {
                                       Navigator.pop(ctx);
-                                      // 必须先登出：ServerSelectionScreen 的
-                                      // initState 会用仍然有效的旧令牌自动登录，
-                                      // 直接跳转会立刻被弹回原账户
+                                      ref.read(homeProvider.notifier).reset();
                                       await ref
                                           .read(authProvider.notifier)
                                           .logout();
                                       if (!context.mounted) return;
-                                      Navigator.of(context).pushAndRemoveUntil(
-                                        AetherPageRoute(page: const ServerSelectionScreen()),
+                                      Navigator.of(
+                                        context,
+                                        rootNavigator: true,
+                                      ).pushAndRemoveUntil(
+                                        AetherPageRoute(
+                                          page: const ServerSelectionScreen(
+                                            autoLogin: false,
+                                          ),
+                                        ),
                                         (route) => false,
                                       );
                                     },
@@ -468,7 +478,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                 icon: Icons.add_circle_outline_rounded,
                 label: '添加服务器',
                 onTap: () {
-                  Navigator.of(context).push(
+                  Navigator.of(context, rootNavigator: true).push(
                     AetherPageRoute(
                       page: const ServerSelectionScreen(autoLogin: false),
                     ),
@@ -530,10 +540,13 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
+              ref.read(homeProvider.notifier).reset();
               await ref.read(authProvider.notifier).logout();
               if (context.mounted) {
-                Navigator.of(context).pushAndRemoveUntil(
-                  AetherPageRoute(page: const ServerSelectionScreen()),
+                Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+                  AetherPageRoute(
+                    page: const ServerSelectionScreen(autoLogin: false),
+                  ),
                   (route) => false,
                 );
               }

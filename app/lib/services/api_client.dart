@@ -19,6 +19,9 @@ class ApiClient {
   static String _activeServerUrl = '';
   static String _activeToken = '';
 
+  static String get activeServerUrl => _activeServerUrl;
+  static String get activeToken => _activeToken;
+
   /// Updates the active Emby server session for image URL generation.
   static void setActiveSession({required String serverUrl, String? token}) {
     final normalized = normalizeServerUrl(serverUrl);
@@ -85,18 +88,16 @@ class ApiClient {
     return headers;
   }
 
-  /// Strips proxy-only headers (`X-Emby-Server`) and injects standard Emby
-  /// authentication headers for direct `Image.network` requests.
-  static Map<String, String> sanitizeImageHeaders(Map<String, String> raw) {
-    final token = raw['X-Emby-Token'] ?? _activeToken;
-    final cleaned = <String, String>{
+  /// Strips proxy-only headers (`X-Emby-Server`) and returns minimal safe
+  /// headers for `Image.network` requests (`api_key` is carried in the URL,
+  /// avoiding custom `X-Emby-*` header forwarding errors on CDN/302 redirects).
+  static Map<String, String> sanitizeImageHeaders([
+    Map<String, String> raw = const {},
+  ]) {
+    return {
       'Accept': raw['Accept'] ?? 'image/*',
-      'X-Emby-Authorization': buildAuthHeader(token: token),
+      'User-Agent': '$_clientName/$_clientVersion',
     };
-    if (token.isNotEmpty) {
-      cleaned['X-Emby-Token'] = token;
-    }
-    return cleaned;
   }
 
   /// Builds a direct Emby image URL for an item.
@@ -107,7 +108,9 @@ class ApiClient {
     String type = 'Primary',
     int? maxWidth,
   }) {
-    final base = normalizeServerUrl(serverUrl);
+    final normalizedArg = normalizeServerUrl(serverUrl);
+    final base =
+        normalizedArg.isNotEmpty ? normalizedArg : _activeServerUrl;
     if (base.isEmpty || itemId.isEmpty) return '';
 
     final effectiveToken = (token != null && token.isNotEmpty)
@@ -121,9 +124,10 @@ class ApiClient {
       query['api_key'] = effectiveToken;
     }
 
-    final uri = Uri.parse(
+    final uri = Uri.tryParse(
       '$base/Items/${Uri.encodeComponent(itemId)}/Images/${Uri.encodeComponent(type)}',
     );
+    if (uri == null) return '';
     return uri.replace(queryParameters: query).toString();
   }
 
@@ -143,6 +147,77 @@ class ApiClient {
       type: type,
       maxWidth: maxWidth,
     );
+  }
+
+  /// Resolves the best poster/card image URL for a [MediaItem] (automatically
+  /// falling back to Thumb / Series Primary / Album Primary / Parent Backdrop).
+  static String posterImageUrl(
+    MediaItem item, {
+    String? serverUrl,
+    String? token,
+    int maxWidth = 360,
+  }) {
+    final target = item.preferredPosterTarget;
+    if (target == null) return '';
+    return directImageUrl(
+      target.itemId,
+      serverUrl: serverUrl ?? _activeServerUrl,
+      token: token,
+      type: target.type,
+      maxWidth: maxWidth,
+    );
+  }
+
+  /// Resolves the best wide/hero backdrop URL for a [MediaItem] (for Episodes,
+  /// automatically falls back to Series `ParentBackdropItemId` or Episode still).
+  static String heroImageUrl(
+    MediaItem item, {
+    String? serverUrl,
+    String? token,
+    int maxWidth = 960,
+  }) {
+    final target = item.preferredBackdropTarget;
+    if (target == null) return '';
+    return directImageUrl(
+      target.itemId,
+      serverUrl: serverUrl ?? _activeServerUrl,
+      token: token,
+      type: target.type,
+      maxWidth: maxWidth,
+    );
+  }
+
+  /// Resolves a cover image URL for an Emby library ([MediaFolder]), falling
+  /// back to the first media item's backdrop/poster if Emby hasn't generated a
+  /// library collage image yet.
+  static String libraryImageUrl(
+    MediaFolder lib, {
+    List<MediaItem>? fallbackItems,
+    String? serverUrl,
+    String? token,
+    int maxWidth = 600,
+  }) {
+    if (lib.hasImage) {
+      return directImageUrl(
+        lib.id,
+        serverUrl: serverUrl ?? _activeServerUrl,
+        token: token,
+        type: 'Primary',
+        maxWidth: maxWidth,
+      );
+    }
+    if (fallbackItems != null) {
+      for (final item in fallbackItems) {
+        final url = heroImageUrl(
+          item,
+          serverUrl: serverUrl,
+          token: token,
+          maxWidth: maxWidth,
+        );
+        if (url.isNotEmpty) return url;
+      }
+    }
+    return '';
   }
 
   /// Resolves an Emby relative URL (such as `DirectStreamUrl`, `TranscodingUrl`,
@@ -236,12 +311,13 @@ class ApiClient {
       ],
       'TranscodingProfiles': [
         {
-          'Container': 'mp4',
+          'Container': 'ts',
           'Type': 'Video',
           'VideoCodec': 'h264',
           'AudioCodec': 'aac,mp3',
           'MaxAudioChannels': 6,
-          'Protocol': 'http',
+          'Protocol': 'hls',
+          'MinSegments': 1,
           'CopyTimestamps': true,
         },
         {
@@ -401,6 +477,7 @@ class ApiClient {
           (data['User'] as Map?)?.cast<String, dynamic>() ?? const {},
         ),
         server: serverInfo,
+        serverUrl: base,
       );
     } on DioException catch (e) {
       throw Exception('Login failed: ${_formatDioError(e)}');
@@ -445,7 +522,8 @@ class ApiClient {
         queryParameters: {
           'Limit': limit,
           'Recursive': true,
-          'Fields': 'UserData,MediaStreams',
+          'Fields':
+              'Overview,Genres,People,ProviderIds,UserData,MediaStreams,PrimaryImageAspectRatio',
         },
         options: Options(headers: _headers(token: token)),
       );
@@ -484,7 +562,7 @@ class ApiClient {
     required String userId,
     required String seriesId,
     required String seasonId,
-    int limit = 50,
+    int limit = 500,
   }) async {
     final base = normalizeServerUrl(serverUrl);
     setActiveSession(serverUrl: base, token: token);
@@ -494,7 +572,7 @@ class ApiClient {
         queryParameters: {
           'UserId': userId,
           'SeasonId': seasonId,
-          'Fields': 'UserData,MediaStreams,People,ProviderIds',
+          'Fields': 'Overview,UserData,MediaStreams,People,ProviderIds',
           'Limit': limit,
         },
         options: Options(headers: _headers(token: token)),
@@ -538,9 +616,9 @@ class ApiClient {
       if (parentId != null && parentId.isNotEmpty) {
         queryParams['ParentId'] = parentId;
       }
-      if (fields != null && fields.isNotEmpty) {
-        queryParams['Fields'] = fields;
-      }
+      queryParams['Fields'] = (fields != null && fields.isNotEmpty)
+          ? fields
+          : 'Overview,Genres,ChildCount,Status,UserData,PrimaryImageAspectRatio';
 
       final response = await _dio.get(
         '$base/Users/${Uri.encodeComponent(userId)}/Items',
@@ -566,7 +644,7 @@ class ApiClient {
         '$base/Users/${Uri.encodeComponent(userId)}/Items/${Uri.encodeComponent(itemId)}',
         queryParameters: const {
           'Fields':
-              'MediaStreams,People,ProviderIds,Overview,Genres,ChildCount,Status',
+              'MediaStreams,People,ProviderIds,Overview,Genres,ChildCount,Status,UserData,PrimaryImageAspectRatio',
         },
         options: Options(headers: _headers(token: token)),
       );
@@ -684,23 +762,30 @@ class ApiClient {
     int? maxBitrate,
     int? maxHeight,
     String? mediaSourceId,
+    String? playSessionId,
     required String serverUrl,
     required String token,
   }) async {
     final base = normalizeServerUrl(serverUrl);
     final params = <String, String>{
       'api_key': token,
+      'DeviceId': _deviceId,
       'VideoCodec': 'h264',
       'AudioCodec': 'aac',
+      'SegmentContainer': 'ts',
+      'MinSegments': '1',
       'MaxStreamingBitrate': '${maxBitrate ?? 20000000}',
     };
     if (mediaSourceId != null && mediaSourceId.isNotEmpty) {
       params['MediaSourceId'] = mediaSourceId;
     }
+    if (playSessionId != null && playSessionId.isNotEmpty) {
+      params['PlaySessionId'] = playSessionId;
+    }
     if (maxHeight != null && maxHeight > 0) {
       params['MaxHeight'] = '$maxHeight';
     }
-    return Uri.parse('$base/Videos/${Uri.encodeComponent(itemId)}/stream')
+    return Uri.parse('$base/Videos/${Uri.encodeComponent(itemId)}/master.m3u8')
         .replace(queryParameters: params)
         .toString();
   }

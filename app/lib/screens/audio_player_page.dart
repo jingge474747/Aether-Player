@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import '../services/api_client.dart';
 import '../theme/app_colors.dart';
 import '../widgets/aether_progress.dart';
 
@@ -97,15 +98,18 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   }
 
   String _formatDuration(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$s';
+    final safe = d < Duration.zero ? Duration.zero : d;
+    final h = safe.inHours;
+    final m = safe.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = safe.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
   @override
   Widget build(BuildContext context) {
     final progress = widget.duration.inMilliseconds > 0
-        ? widget.position.inMilliseconds / widget.duration.inMilliseconds
+        ? (widget.position.inMilliseconds / widget.duration.inMilliseconds)
+            .clamp(0.0, 1.0)
         : 0.0;
 
     return Scaffold(
@@ -214,11 +218,14 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                     ),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(20),
-                      child: widget.imageUrl != null
+                      child: widget.imageUrl != null &&
+                              widget.imageUrl!.isNotEmpty
                           ? Image.network(
                               widget.imageUrl!,
                               fit: BoxFit.cover,
-                              headers: widget.imageHeaders,
+                              headers: ApiClient.sanitizeImageHeaders(
+                                widget.imageHeaders ?? const {},
+                              ),
                               errorBuilder: (_, __, ___) => _placeholder(),
                             )
                           : _placeholder(),

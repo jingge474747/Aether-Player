@@ -255,20 +255,29 @@ class MpvEngine implements PlayerEngine {
   }
 
   void _updateCurrentTrackIndices(mk.Track track) {
+    final realAudio = _player.state.tracks.audio
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
     final currentAudio = track.audio;
     if (currentAudio.id != 'auto' && currentAudio.id != 'no') {
-      final rawIndex = _player.state.tracks.audio.indexOf(currentAudio);
-      _currentAudioTrackIndex = rawIndex >= 2 ? rawIndex - 2 : -1;
+      _currentAudioTrackIndex = realAudio.indexOf(currentAudio);
     } else {
       _currentAudioTrackIndex = -1;
     }
 
+    final realSubtitle = _player.state.tracks.subtitle
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
     final currentSubtitle = track.subtitle;
-    if (currentSubtitle.id != 'no') {
-      final rawIndex = _player.state.tracks.subtitle.indexOf(currentSubtitle);
-      _currentSubtitleTrackIndex = rawIndex >= 2 ? rawIndex - 2 : -1;
-    } else {
+    if (currentSubtitle.id == 'no') {
       _currentSubtitleTrackIndex = -1;
+    } else if (currentSubtitle.id != 'auto') {
+      final idx = realSubtitle.indexOf(currentSubtitle);
+      if (idx >= 0) {
+        _currentSubtitleTrackIndex = idx;
+      } else if (_currentSubtitleTrackIndex != -2) {
+        _currentSubtitleTrackIndex = -1;
+      }
     }
   }
 
@@ -386,13 +395,12 @@ class MpvEngine implements PlayerEngine {
 
   @override
   Future<void> setAudioTrack(int index) async {
-    if (index < 0 || index >= _audioTracks.length) return;
-    final tracks = _player.state.tracks;
-    final rawIndex = index + 2;
-    if (rawIndex < tracks.audio.length) {
-      await _player.setAudioTrack(tracks.audio[rawIndex]);
-      _currentAudioTrackIndex = index;
-    }
+    final realAudio = _player.state.tracks.audio
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    if (index < 0 || index >= realAudio.length) return;
+    await _player.setAudioTrack(realAudio[index]);
+    _currentAudioTrackIndex = index;
   }
 
   @override
@@ -403,13 +411,12 @@ class MpvEngine implements PlayerEngine {
       return;
     }
 
-    if (index < 0 || index >= _subtitleTracks.length) return;
-    final tracks = _player.state.tracks;
-    final rawIndex = index + 2;
-    if (rawIndex < tracks.subtitle.length) {
-      await _player.setSubtitleTrack(tracks.subtitle[rawIndex]);
-      _currentSubtitleTrackIndex = index;
-    }
+    final realSubtitle = _player.state.tracks.subtitle
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    if (index < 0 || index >= realSubtitle.length) return;
+    await _player.setSubtitleTrack(realSubtitle[index]);
+    _currentSubtitleTrackIndex = index;
   }
 
   @override

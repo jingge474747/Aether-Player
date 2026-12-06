@@ -4,6 +4,7 @@ import '../theme/app_colors.dart';
 import '../providers/auth_provider.dart';
 import '../providers/home_provider.dart';
 import '../providers/saved_servers_provider.dart';
+import '../services/api_client.dart';
 import '../screens/server_selection_screen.dart';
 import '../widgets/aether_page_route.dart';
 
@@ -30,7 +31,7 @@ class ServerSwitcher extends ConsumerWidget {
       offset: offset,
       onSelected: (value) async {
         if (value == 'add_account') {
-          Navigator.of(context).push(
+          Navigator.of(context, rootNavigator: true).push(
             AetherPageRoute(
               page: const ServerSelectionScreen(autoLogin: false),
               type: AetherTransitionType.fadeSlide,
@@ -72,10 +73,19 @@ class ServerSwitcher extends ConsumerWidget {
         final currentServerName = authState.authResult?.server.serverName ?? '';
         final currentUserId = authState.authResult?.user.id ?? '';
         final currentUserName = authState.authResult?.user.name ?? '';
+        final activeUrl = ApiClient.normalizeServerUrl(
+          authState.authResult?.serverUrl ?? ApiClient.activeServerUrl,
+        );
         final currentSavedId = savedServers
-            .where((s) => s.userId == currentUserId)
-            .map((s) => s.id)
-            .firstOrNull;
+                .where((s) =>
+                    ApiClient.normalizeServerUrl(s.serverUrl) == activeUrl &&
+                    s.userId == currentUserId)
+                .map((s) => s.id)
+                .firstOrNull ??
+            savedServers
+                .where((s) => s.userId == currentUserId)
+                .map((s) => s.id)
+                .firstOrNull;
 
         return [
           // 服务器标签

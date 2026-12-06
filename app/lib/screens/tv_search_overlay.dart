@@ -1,11 +1,14 @@
 import 'dart:ui';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/app_colors.dart';
-import '../models/media_models.dart' show SearchHint;
+import '../models/media_models.dart' show MediaItem, SearchHint;
 import '../providers/auth_provider.dart';
 import '../services/api_client.dart';
+import '../utils/media_navigation.dart';
+import '../widgets/aether_page_route.dart';
 
 /// TV 搜索界面 — 全屏覆盖层
 ///
@@ -244,21 +247,53 @@ class _TvSearchOverlayState extends ConsumerState<TvSearchOverlay> {
     );
   }
 
+  void _openSearchResult(SearchHint hint) {
+    final item = MediaItem(
+      id: hint.id,
+      name: hint.name,
+      type: hint.type,
+      overview: hint.overview,
+      communityRating: hint.communityRating,
+      productionYear: hint.productionYear,
+      primaryImageTag: hint.primaryImageTag,
+    );
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    navigator.push(
+      AetherPageRoute(
+        page: detailPageFor(item),
+        type: AetherTransitionType.slideFromRight,
+      ),
+    );
+  }
+
   Widget _buildResultCard(SearchHint item) {
-    // 远端地址未就绪时不构造 URL，回退到占位
-    final imageUrl = (item.hasImage && _embyServerUrl.isNotEmpty)
-        ? ApiClient.imageProxyUrl(item.id, maxWidth: 300)
+    final imageUrl = item.hasImage
+        ? ApiClient.directImageUrl(
+            item.id,
+            serverUrl: _embyServerUrl,
+            token: _token,
+            maxWidth: 300,
+          )
         : null;
 
     return Focus(
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent &&
+            (event.logicalKey == LogicalKeyboardKey.select ||
+                event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+                event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+          _openSearchResult(item);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
       child: Builder(
         builder: (context) {
           final isFocused = Focus.of(context).hasFocus;
           return GestureDetector(
-            onTap: () {
-              // SearchHint 只包含基本信息，关闭搜索
-              Navigator.of(context).pop();
-            },
+            onTap: () => _openSearchResult(item),
             child: AnimatedScale(
               scale: isFocused ? 1.08 : 1.0,
               duration: const Duration(milliseconds: 200),
@@ -285,15 +320,11 @@ class _TvSearchOverlayState extends ConsumerState<TvSearchOverlay> {
                     fit: StackFit.expand,
                     children: [
                       // 海报
-                      if (imageUrl != null)
+                      if (imageUrl != null && imageUrl.isNotEmpty)
                         Image.network(
                           imageUrl,
                           fit: BoxFit.cover,
-                          headers: {
-                            'Accept': 'image/*',
-                            'X-Emby-Server': _embyServerUrl,
-                            'X-Emby-Token': _token,
-                          },
+                          headers: ApiClient.sanitizeImageHeaders(),
                           errorBuilder: (_, __, ___) => _placeholder(),
                         )
                       else

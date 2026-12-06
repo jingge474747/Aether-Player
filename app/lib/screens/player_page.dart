@@ -17,6 +17,7 @@ import '../services/api_client.dart';
 import '../services/player_engine_factory.dart';
 import '../services/playback_strategy.dart';
 import '../services/window_fullscreen_service.dart';
+import '../utils/episode_utils.dart';
 import '../widgets/player_error_card.dart';
 import '../widgets/quality_selector.dart';
 import '../widgets/video_osd.dart';
@@ -96,6 +97,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   Timer? _seekAccumResetTimer;
 
   // 自动播放下一集
+  late String _currentItemId = widget.itemId;
   bool _showAutoPlayOverlay = false;
   int _autoPlayCountdown = 8;
   Timer? _autoPlayTimer;
@@ -176,23 +178,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     if (mounted) {
       setState(() => _isInitialized = true);
 
-      // 开始播放
+      // 开始播放（预选音轨/字幕传入 loadAndPlay，在引擎异步发现轨道后自动应用）
       await controller.loadAndPlay(
-        widget.itemId,
+        _currentItemId,
         title: widget.title,
         startAtMs: widget.startAtMs,
         mediaSourceId: widget.mediaSourceId,
+        initialAudioTrack: widget.audioTrackIndex,
+        initialSubtitleTrack: widget.subtitleTrackIndex,
       );
-
-      // 应用预选的音频/字幕轨道（在流加载完成后）。
-      // null 表示用户未作选择，交由引擎使用默认轨道；
-      // 索引 0 是合法的第一条轨道，不能用 > 0 过滤掉
-      if (widget.audioTrackIndex != null) {
-        await controller.selectAudioTrack(widget.audioTrackIndex!);
-      }
-      if (widget.subtitleTrackIndex != null) {
-        await controller.selectSubtitleTrack(widget.subtitleTrackIndex!);
-      }
 
       // 预取下一集，使"下一集"按钮全程可用。
       // 不 await：不应阻塞播放初始化，失败也不影响当前播放
@@ -443,17 +437,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         seriesId: seriesId,
         seasonId: seasonId,
       );
-      final episodes = response.items;
-      if (!mounted || episodes.isEmpty) return;
+      final merged = mergeEpisodes(response.items);
+      if (!mounted || merged.isEmpty) return;
 
-      // 当前集在列表中的位置由 itemId 反查，无需调用方额外传索引
-      final currentIndex = episodes.indexWhere((e) => e.id == widget.itemId);
-      if (currentIndex < 0 || currentIndex >= episodes.length - 1) return;
+      // 按当前正在播放的集 ID（含多版本同集）反查位置，保证连播 N+1 → N+2 不死循环
+      final currentIndex = merged.indexWhere(
+        (m) =>
+            m.primary.id == _currentItemId ||
+            m.versions.any((v) => v.id == _currentItemId),
+      );
+      if (currentIndex < 0 || currentIndex >= merged.length - 1) return;
 
-      final nextEp = episodes[currentIndex + 1];
+      final nextEp = merged[currentIndex + 1].primary;
       setState(() {
         _nextEpisodeId = nextEp.id;
-        _nextEpisodeTitle = nextEp.name;
+        _nextEpisodeTitle = nextEp.displayTitle;
       });
     } catch (e) {
       debugPrint('[PlayerPage] Load next episode failed: $e');
@@ -502,23 +500,29 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     if (mounted) setState(() => _showAutoPlayOverlay = false);
   }
 
-  /// 播放下一集
+  /// 播放下一集（保持 Video 纹理不销毁重建，并立即预取再下一集）
   Future<void> _playNextEpisode() async {
     _autoPlayTimer?.cancel();
     if (!mounted || _nextEpisodeId.isEmpty) return;
 
+    final nextId = _nextEpisodeId;
+    final nextTitle = _nextEpisodeTitle;
     setState(() {
+      _currentItemId = nextId;
+      _nextEpisodeId = '';
+      _nextEpisodeTitle = '';
       _showAutoPlayOverlay = false;
-      _isInitialized = false;
     });
 
     await _playerController?.reportStopped();
     await _playerController?.loadAndPlay(
-      _nextEpisodeId,
-      title: _nextEpisodeTitle,
+      nextId,
+      title: nextTitle,
     );
 
-    if (mounted) setState(() => _isInitialized = true);
+    if (mounted) {
+      unawaited(_loadNextEpisode());
+    }
   }
 
   // ── 构建 UI ──────────────────────────────────────────────
@@ -619,8 +623,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               onPlayPause: () => _playerController?.togglePlayPause(),
               onSeek: (progress) =>
                   _playerController?.seekToProgress(progress),
-              onSeekForward: () => _playerController?.seekForward(),
-              onSeekBackward: () => _playerController?.seekBackward(),
+              onSeekForward: () => _playerController?.seekForward(30),
+              onSeekBackward: () => _playerController?.seekBackward(10),
               onVolumeChanged: (v) => _playerController?.setVolume(v),
               onMuteToggle: () => _playerController?.toggleMute(),
               onSpeedChanged: (s) => _playerController?.setPlaybackSpeed(s),

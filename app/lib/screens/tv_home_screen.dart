@@ -24,6 +24,8 @@ import '../providers/auth_provider.dart';
 import '../services/api_client.dart';
 import '../models/media_models.dart';
 import '../utils/media_navigation.dart';
+import '../widgets/aether_page_route.dart';
+import 'phone_library_screen.dart';
 import 'tv_search_overlay.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -246,6 +248,9 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
               child: _TvLibraryRow(
                 libraries: homeState.libraries,
                 libraryItems: homeState.libraryItems,
+                libraryCounts: homeState.libraryCounts,
+                serverUrl: _embyServerUrl,
+                token: ref.read(authProvider).authResult?.token,
                 focusNodes: _libraryFocusNodes,
               ),
             ),
@@ -385,7 +390,7 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
           // 关于
           _buildSettingsGroup('关于', [
             _buildSettingsRow('版本', '', false, value: 'v1.0.0-dev'),
-            _buildSettingsRow('架构', '', false, value: 'Flutter + Go + MPV'),
+            _buildSettingsRow('架构', '', false, value: 'Flutter + MPV (Direct Emby)'),
           ]),
           const SizedBox(height: 24),
           // 退出 TV 模式
@@ -576,14 +581,16 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
 
   // ── 获取动漫项目 ──
   List<MediaItem> _getAnimeItems(HomeState homeState) {
-    // 查找动漫类型的 library
+    // 查找动漫类型的 library（不限 collectionType，兼容混合分类动漫库）
     for (final lib in homeState.libraries) {
-      if (lib.collectionType == 'tvshows' &&
-          lib.name.toLowerCase().contains('动漫')) {
+      final lower = lib.name.toLowerCase();
+      if (lower.contains('动漫') ||
+          lower.contains('番剧') ||
+          lower.contains('动画') ||
+          lower.contains('anime')) {
         return homeState.libraryItems[lib.id] ?? [];
       }
     }
-    // 如果找不到专门的动漫库，返回空列表
     return [];
   }
 
@@ -709,21 +716,32 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
   Widget _buildFeaturedBanner(HomeState homeState) {
     final featuredItem =
         homeState.resumeItems.isNotEmpty ? homeState.resumeItems.first : null;
-    // 远端地址未就绪时不构造 URL：带空 X-Emby-Server 的请求会被代理拒绝(502)，
-    // 而 NetworkImage 不会因 headers 变化重新解析，图片将永久停在失败态
-    final imageUrl =
-        (featuredItem != null && _embyServerUrl.isNotEmpty)
-        ? ApiClient.imageProxyUrl(
-            featuredItem.id,
-            type: 'Backdrop',
-            maxWidth: 800,
+    final token = ref.read(authProvider).authResult?.token;
+    final imageUrl = featuredItem != null
+        ? ApiClient.heroImageUrl(
+            featuredItem,
+            serverUrl: _embyServerUrl,
+            token: token,
+            maxWidth: 960,
           )
-        : null;
+        : '';
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 56),
       child: Focus(
         focusNode: _bannerFocusNode,
+        onKeyEvent: (node, event) {
+          if (featuredItem != null &&
+              event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.select ||
+                  event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+                  event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+            playOrOpenMediaItem(context, featuredItem);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
         child: Builder(
           builder: (context) {
             final isFocused = Focus.of(context).hasFocus;
@@ -759,11 +777,11 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                       fit: StackFit.expand,
                       children: [
                         // ── 背景图 / 渐变占位 ──
-                        if (imageUrl != null && featuredItem != null)
+                        if (imageUrl.isNotEmpty && featuredItem != null)
                           Image.network(
                             imageUrl,
                             fit: BoxFit.cover,
-                            headers: _imageHeaders,
+                            headers: ApiClient.sanitizeImageHeaders(),
                             errorBuilder: (_, __, ___) =>
                                 _buildPlaceholderGradient(),
                           )
@@ -871,7 +889,8 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
 
                                 // 播放按钮
                                 GestureDetector(
-                                  onTap: () => _navigateToItem(featuredItem),
+                                  onTap: () =>
+                                      playOrOpenMediaItem(context, featuredItem),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 28, vertical: 10),
@@ -1073,18 +1092,31 @@ class _TvMediaCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 远端地址未就绪时不构造 URL，回退到占位：
-    // 带空头请求失败后 NetworkImage 不会因 headers 变化而重新解析
-    final hasServer = (imageHeaders['X-Emby-Server'] ?? '').isNotEmpty;
-    final imageUrl = hasServer
-        ? ApiClient.imageProxyUrl(item.id, maxWidth: 300)
-        : null;
+    final headerServer = imageHeaders['X-Emby-Server'] ?? '';
+    final headerToken = imageHeaders['X-Emby-Token'];
+    final imageUrl = ApiClient.posterImageUrl(
+      item,
+      serverUrl: headerServer.isNotEmpty ? headerServer : null,
+      token: headerToken,
+      maxWidth: 320,
+    );
 
     return SizedBox(
       width: 190,
       child: Focus(
         focusNode: focusNode,
         autofocus: isFirst,
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.select ||
+                  event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+                  event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+            onTap();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
         child: Builder(
           builder: (context) {
             final isFocused = Focus.of(context).hasFocus;
@@ -1129,11 +1161,11 @@ class _TvMediaCard extends StatelessWidget {
                             // 海报背景
                             Container(
                               color: AppColors.stardust,
-                              child: imageUrl != null && item.hasPrimaryImage
+                              child: imageUrl.isNotEmpty
                                   ? Image.network(
                                       imageUrl,
                                       fit: BoxFit.cover,
-                                      headers: imageHeaders,
+                                      headers: ApiClient.sanitizeImageHeaders(),
                                       errorBuilder: (_, __, ___) =>
                                           _buildPosterPlaceholder(),
                                     )
@@ -1249,11 +1281,17 @@ class _TvMediaCard extends StatelessWidget {
 class _TvLibraryRow extends StatelessWidget {
   final List<MediaFolder> libraries;
   final Map<String, List<MediaItem>> libraryItems;
+  final Map<String, int> libraryCounts;
+  final String serverUrl;
+  final String? token;
   final List<FocusNode> focusNodes;
 
   const _TvLibraryRow({
     required this.libraries,
     required this.libraryItems,
+    required this.libraryCounts,
+    required this.serverUrl,
+    this.token,
     required this.focusNodes,
   });
 
@@ -1273,11 +1311,22 @@ class _TvLibraryRow extends StatelessWidget {
         separatorBuilder: (_, __) => const SizedBox(width: 18),
         itemBuilder: (context, index) {
           final lib = libraries[index];
-          final itemCount = libraryItems[lib.id]?.length ?? 0;
+          final itemCount =
+              libraryCounts[lib.id] ?? libraryItems[lib.id]?.length ?? 0;
+          final coverUrl = ApiClient.libraryImageUrl(
+            lib,
+            fallbackItems: libraryItems[lib.id],
+            serverUrl: serverUrl,
+            token: token,
+            maxWidth: 600,
+          );
           return _TvLibraryCard(
             library: lib,
             index: index,
             itemCount: itemCount,
+            coverUrl: coverUrl,
+            serverUrl: serverUrl,
+            token: token,
             focusNode: focusNodes[index],
             isFirst: index == 0,
           );
@@ -1295,6 +1344,9 @@ class _TvLibraryCard extends StatelessWidget {
   final MediaFolder library;
   final int index;
   final int itemCount;
+  final String coverUrl;
+  final String serverUrl;
+  final String? token;
   final FocusNode focusNode;
   final bool isFirst;
 
@@ -1302,6 +1354,9 @@ class _TvLibraryCard extends StatelessWidget {
     required this.library,
     required this.index,
     required this.itemCount,
+    required this.coverUrl,
+    required this.serverUrl,
+    this.token,
     required this.focusNode,
     this.isFirst = false,
   });
@@ -1332,6 +1387,18 @@ class _TvLibraryCard extends StatelessWidget {
     );
   }
 
+  void _openLibrary(BuildContext context) {
+    Navigator.of(context).push(
+      AetherPageRoute(
+        page: LibraryContentPage(
+          lib: library,
+          serverUrl: serverUrl,
+          token: token,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SizedBox(
@@ -1340,13 +1407,22 @@ class _TvLibraryCard extends StatelessWidget {
       child: Focus(
         focusNode: focusNode,
         autofocus: isFirst,
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.select ||
+                  event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+                  event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+            _openLibrary(context);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
         child: Builder(
           builder: (context) {
             final isFocused = Focus.of(context).hasFocus;
             return GestureDetector(
-              onTap: () {
-                // TODO: 导航到库详情页
-              },
+              onTap: () => _openLibrary(context),
               child: AnimatedScale(
                 scale: isFocused ? 1.05 : 1.0,
                 duration: const Duration(milliseconds: 300),
@@ -1377,12 +1453,20 @@ class _TvLibraryCard extends StatelessWidget {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        // ── 渐变背景 ──
+                        // ── 渐变背景 + 媒体库封面 ──
                         Container(
                           decoration: BoxDecoration(
                             gradient: _getLibraryGradient(index),
                           ),
                         ),
+                        if (coverUrl.isNotEmpty)
+                          Image.network(
+                            coverUrl,
+                            fit: BoxFit.cover,
+                            headers: ApiClient.sanitizeImageHeaders(),
+                            errorBuilder: (_, __, ___) =>
+                                const SizedBox.shrink(),
+                          ),
 
                         // ── 底部渐变遮罩 ──
                         Positioned(

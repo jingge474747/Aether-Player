@@ -61,12 +61,18 @@ class HomeNotifier extends StateNotifier<HomeState> {
 
   ApiClient get _api => _ref.read(apiClientProvider);
 
+  void reset() {
+    state = HomeState();
+  }
+
   Future<void> loadAll() async {
     final auth = _ref.read(authProvider).authResult;
     if (auth == null) return;
 
-    final serverUrl = await _ref.read(storageServiceProvider).getServerUrl();
-    if (serverUrl == null) return;
+    final serverUrl = auth.serverUrl.isNotEmpty
+        ? auth.serverUrl
+        : await _ref.read(storageServiceProvider).getServerUrl();
+    if (serverUrl == null || serverUrl.isEmpty) return;
 
     state = state.copyWith(isLoading: true, clearError: true);
 
@@ -92,16 +98,16 @@ class HomeNotifier extends StateNotifier<HomeState> {
       state = state.copyWith(
         resumeItems: resumeResult.items,
         libraries: views,
+        libraryItems: const {},
+        libraryCounts: const {},
         isLoading: false,
         clearError: true,
       );
 
-      // 逐个媒体库加载条目（每库上限 15 条）。
+      // 逐个媒体库并发加载条目（每库上限 15 条，含混合内容库）。
       // 不 await：让首屏的英雄区与续播列表先渲染，各行随后填充。
-      final targets =
-          views.where((lib) => lib.itemType.isNotEmpty).toList();
-      if (targets.isNotEmpty) {
-        _loadLibraryItems(serverUrl, auth.token, auth.user.id, targets);
+      if (views.isNotEmpty) {
+        _loadLibraryItems(serverUrl, auth.token, auth.user.id, views);
       }
     } catch (e) {
       state = state.copyWith(isLoading: false, error: e.toString());
@@ -146,8 +152,8 @@ class HomeNotifier extends StateNotifier<HomeState> {
       }),
     );
 
-    final updatedItems = Map<String, List<MediaItem>>.from(state.libraryItems);
-    final updatedCounts = Map<String, int>.from(state.libraryCounts);
+    final updatedItems = <String, List<MediaItem>>{};
+    final updatedCounts = <String, int>{};
     for (final r in results.nonNulls) {
       updatedItems[r.id] = r.items;
       updatedCounts[r.id] = r.count;
