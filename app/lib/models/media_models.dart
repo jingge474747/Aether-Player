@@ -200,6 +200,18 @@ class MediaItem {
   List<Person> get actors => people.where((p) => p.type == 'Actor').toList();
   List<Person> get writers => people.where((p) => p.type == 'Writer').toList();
 
+  /// 有效观看进度（0.0 ~ 1.0）：优先用 Emby 下发的 playedPercentage，
+  /// 缺失时用 playbackPositionTicks / runTimeTicks 推算。
+  double get effectiveProgress {
+    final ud = userData;
+    if (ud == null) return 0;
+    if (ud.progressPercent > 0) return ud.progressPercent.clamp(0.0, 1.0);
+    if (ud.playbackPositionTicks > 0 && runTimeTicks > 0) {
+      return (ud.playbackPositionTicks / runTimeTicks).clamp(0.0, 1.0);
+    }
+    return 0;
+  }
+
   String? get imdbId => providerIds['Imdb'];
   String? get tmdbId => providerIds['Tmdb'];
   String? get tvdbId => providerIds['Tvdb'];
@@ -211,6 +223,7 @@ class UserData {
   final bool isFavorite;
   final bool played;
   final double playedPercentage;
+  final DateTime? lastPlayedDate;
 
   UserData({
     this.playbackPositionTicks = 0,
@@ -218,15 +231,19 @@ class UserData {
     this.isFavorite = false,
     this.played = false,
     this.playedPercentage = 0,
+    this.lastPlayedDate,
   });
 
   factory UserData.fromJson(Map<String, dynamic> json) {
+    final rawDate = json['LastPlayedDate'];
     return UserData(
-      playbackPositionTicks: json['PlaybackPositionTicks'] as int? ?? 0,
-      playCount: json['PlayCount'] as int? ?? 0,
+      playbackPositionTicks: (json['PlaybackPositionTicks'] as num?)?.toInt() ?? 0,
+      playCount: (json['PlayCount'] as num?)?.toInt() ?? 0,
       isFavorite: json['IsFavorite'] as bool? ?? false,
       played: json['Played'] as bool? ?? false,
       playedPercentage: (json['PlayedPercentage'] as num?)?.toDouble() ?? 0,
+      lastPlayedDate:
+          rawDate is String && rawDate.isNotEmpty ? DateTime.tryParse(rawDate) : null,
     );
   }
 
@@ -293,6 +310,10 @@ class SearchHint {
   final int productionYear;
   final String? primaryImageTag;
 
+  /// 当搜索经由 `/Users/{userId}/Items?SearchTerm=...` 返回完整条目时附带，
+  /// 点击搜索结果可直接携带完整元数据（剧集 ID、背景图、观看进度等）进入详情页。
+  final MediaItem? mediaItem;
+
   SearchHint({
     required this.id,
     required this.name,
@@ -301,21 +322,56 @@ class SearchHint {
     this.communityRating = 0,
     this.productionYear = 0,
     this.primaryImageTag,
+    this.mediaItem,
   });
 
-  factory SearchHint.fromJson(Map<String, dynamic> json) {
+  factory SearchHint.fromMediaItem(MediaItem item) {
     return SearchHint(
-      id: json['Id'] as String? ?? '',
-      name: json['Name'] as String? ?? '',
-      type: json['Type'] as String? ?? '',
-      overview: json['Overview'] as String? ?? '',
-      communityRating: (json['CommunityRating'] as num?)?.toDouble() ?? 0,
-      productionYear: json['ProductionYear'] as int? ?? 0,
-      primaryImageTag: json['PrimaryImageTag'] as String?,
+      id: item.id,
+      name: item.displayTitle,
+      type: item.type,
+      overview: item.overview,
+      communityRating: item.communityRating,
+      productionYear: item.productionYear,
+      primaryImageTag: item.primaryImageTag,
+      mediaItem: item,
     );
   }
 
-  bool get hasImage => primaryImageTag != null && primaryImageTag!.isNotEmpty;
+  factory SearchHint.fromJson(Map<String, dynamic> json) {
+    final rawId = json['Id'] ?? json['ItemId'];
+    String? primaryTag = json['PrimaryImageTag'] as String?;
+    if ((primaryTag == null || primaryTag.isEmpty) &&
+        json['ImageTags'] is Map<String, dynamic>) {
+      primaryTag = (json['ImageTags'] as Map<String, dynamic>)['Primary'] as String?;
+    }
+    return SearchHint(
+      id: rawId?.toString() ?? '',
+      name: json['Name']?.toString() ?? '',
+      type: json['Type']?.toString() ?? '',
+      overview: json['Overview']?.toString() ?? '',
+      communityRating: (json['CommunityRating'] as num?)?.toDouble() ?? 0,
+      productionYear: (json['ProductionYear'] as num?)?.toInt() ?? 0,
+      primaryImageTag: primaryTag,
+    );
+  }
+
+  bool get hasImage =>
+      (primaryImageTag != null && primaryImageTag!.isNotEmpty) ||
+      (mediaItem?.preferredPosterTarget != null);
+
+  MediaItem toMediaItem() {
+    if (mediaItem != null) return mediaItem!;
+    return MediaItem(
+      id: id,
+      name: name,
+      type: type,
+      overview: overview,
+      communityRating: communityRating,
+      productionYear: productionYear,
+      primaryImageTag: primaryImageTag,
+    );
+  }
 }
 
 class SearchResult {
@@ -328,12 +384,23 @@ class SearchResult {
   });
 
   factory SearchResult.fromJson(Map<String, dynamic> json) {
+    final rawList = (json['SearchHints'] as List<dynamic>?) ??
+        (json['Items'] as List<dynamic>?) ??
+        const [];
+    final hints = <SearchHint>[];
+    for (final entry in rawList) {
+      if (entry is Map) {
+        final map = Map<String, dynamic>.from(entry);
+        final hint = SearchHint.fromJson(map);
+        if (hint.id.isNotEmpty) {
+          hints.add(hint);
+        }
+      }
+    }
     return SearchResult(
-      searchHints: (json['SearchHints'] as List<dynamic>?)
-              ?.map((e) => SearchHint.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          [],
-      totalRecordCount: json['TotalRecordCount'] as int? ?? 0,
+      searchHints: hints,
+      totalRecordCount:
+          (json['TotalRecordCount'] as num?)?.toInt() ?? hints.length,
     );
   }
 }

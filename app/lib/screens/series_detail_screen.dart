@@ -174,6 +174,7 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
           seasonId: episode.seasonId.isNotEmpty
               ? episode.seasonId
               : _selectedSeasonId,
+          item: episode,
         ),
       ),
     );

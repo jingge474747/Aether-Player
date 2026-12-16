@@ -9,13 +9,16 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../theme/app_colors.dart';
+import '../models/media_models.dart';
 import '../providers/auth_provider.dart';
+import '../providers/home_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/mpv_engine.dart';
 import '../services/api_client.dart';
 import '../services/player_engine_factory.dart';
 import '../services/playback_strategy.dart';
+import '../services/watch_history_service.dart';
 import '../services/window_fullscreen_service.dart';
 import '../utils/episode_utils.dart';
 import '../widgets/player_error_card.dart';
@@ -60,6 +63,9 @@ class PlayerPage extends ConsumerStatefulWidget {
   final String? seriesId;
   final String? seasonId;
 
+  /// 可选的完整媒体元数据（用于记录到「历史观看」展示封面、剧集名等）
+  final MediaItem? item;
+
   const PlayerPage({
     super.key,
     required this.itemId,
@@ -70,6 +76,7 @@ class PlayerPage extends ConsumerStatefulWidget {
     this.subtitleTrackIndex,
     this.seriesId,
     this.seasonId,
+    this.item,
   });
 
   @override
@@ -96,13 +103,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   int _rightSeekAccum = 0;
   Timer? _seekAccumResetTimer;
 
-  // 自动播放下一集
+  // 自动播放下一集与历史记录上下文
   late String _currentItemId = widget.itemId;
+  late String _currentTitle = widget.title;
+  late MediaItem? _currentMediaItem = widget.item;
+  String _activeServerUrl = '';
+  String _activeUserId = '';
+  WatchHistoryService? _historyService;
+  HomeNotifier? _homeNotifier;
   bool _showAutoPlayOverlay = false;
   int _autoPlayCountdown = 8;
   Timer? _autoPlayTimer;
   String _nextEpisodeTitle = '';
   String _nextEpisodeId = '';
+  MediaItem? _nextEpisodeItem;
 
   @override
   void initState() {
@@ -132,12 +146,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       return;
     }
 
-    final serverUrl =
-        await ref.read(storageServiceProvider).getServerUrl();
-    if (serverUrl == null || !mounted) {
+    final serverUrl = (auth.serverUrl.isNotEmpty)
+        ? auth.serverUrl
+        : await ref.read(storageServiceProvider).getServerUrl();
+    if (serverUrl == null || serverUrl.isEmpty || !mounted) {
       if (mounted) Navigator.of(context).pop();
       return;
     }
+
+    _activeServerUrl = serverUrl;
+    _activeUserId = auth.user.id;
+    _historyService = ref.read(watchHistoryServiceProvider);
+    _homeNotifier = ref.read(homeProvider.notifier);
 
     // 根据用户设置创建对应引擎（注入硬解与字幕缩放配置）
     final engineType = ref.read(playerEngineProvider);
@@ -181,17 +201,59 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       // 开始播放（预选音轨/字幕传入 loadAndPlay，在引擎异步发现轨道后自动应用）
       await controller.loadAndPlay(
         _currentItemId,
-        title: widget.title,
+        title: _currentTitle,
         startAtMs: widget.startAtMs,
         mediaSourceId: widget.mediaSourceId,
         initialAudioTrack: widget.audioTrackIndex,
         initialSubtitleTrack: widget.subtitleTrackIndex,
       );
 
+      // 开播即写入本地历史观看，确保短时观看也能在首页「历史观看」快速回跳
+      unawaited(
+        _saveCurrentWatchHistory(
+          position: Duration(milliseconds: widget.startAtMs),
+          duration: controller.currentState.duration,
+        ),
+      );
+
       // 预取下一集，使"下一集"按钮全程可用。
       // 不 await：不应阻塞播放初始化，失败也不影响当前播放
       unawaited(_loadNextEpisode());
     }
+  }
+
+  /// 将当前正在播放的条目与进度写入本地历史观看，并同步刷新首页历史栏
+  Future<void> _saveCurrentWatchHistory({
+    Duration? position,
+    Duration? duration,
+    bool? played,
+  }) async {
+    final service = _historyService;
+    if (service == null || _activeServerUrl.isEmpty || _activeUserId.isEmpty) {
+      return;
+    }
+    final state = _playerController?.currentState;
+    final effectivePos = position ?? state?.position ?? Duration.zero;
+    final effectiveDur = duration ?? state?.duration ?? Duration.zero;
+    final item = _currentMediaItem ??
+        MediaItem(
+          id: _currentItemId,
+          name: _currentTitle,
+          type: widget.seriesId != null ? 'Episode' : 'Movie',
+          seriesId: widget.seriesId ?? '',
+          seasonId: widget.seasonId ?? '',
+        );
+
+    await service.recordPlayback(
+      serverUrl: _activeServerUrl,
+      userId: _activeUserId,
+      item: item,
+      positionTicks: effectivePos.inMicroseconds * 10,
+      durationTicks:
+          effectiveDur.inMicroseconds > 0 ? effectiveDur.inMicroseconds * 10 : null,
+      played: played,
+    );
+    unawaited(_homeNotifier?.refreshWatchHistory());
   }
 
   // PlayerController 的引用（非 Riverpod 管理，手动创建）
@@ -223,6 +285,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       unawaited(WindowFullscreenService.setFullscreen(false));
     }
     _keyboardFocusNode.dispose();
+
+    // 退出前记录最新观看进度到历史观看（不阻塞 dispose）
+    final lastState = _playerController?.currentState;
+    unawaited(
+      _saveCurrentWatchHistory(
+        position: lastState?.position,
+        duration: lastState?.duration,
+      ),
+    );
 
     // 上报播放停止
     _playerController?.reportStopped();
@@ -410,6 +481,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   /// 播放完成回调
   void _onPlaybackComplete() {
     if (!mounted) return;
+    unawaited(
+      _saveCurrentWatchHistory(
+        position: _playerController?.currentState.duration,
+        duration: _playerController?.currentState.duration,
+        played: true,
+      ),
+    );
     _checkAutoPlayNext();
   }
 
@@ -452,6 +530,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       setState(() {
         _nextEpisodeId = nextEp.id;
         _nextEpisodeTitle = nextEp.displayTitle;
+        _nextEpisodeItem = nextEp;
       });
     } catch (e) {
       debugPrint('[PlayerPage] Load next episode failed: $e');
@@ -507,20 +586,35 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
     final nextId = _nextEpisodeId;
     final nextTitle = _nextEpisodeTitle;
+    final nextItem = _nextEpisodeItem;
+
+    // 切集前先记录上一集进度
+    await _saveCurrentWatchHistory();
+    await _playerController?.reportStopped();
+
+    if (!mounted) return;
     setState(() {
       _currentItemId = nextId;
+      _currentTitle = nextTitle;
+      _currentMediaItem = nextItem;
       _nextEpisodeId = '';
       _nextEpisodeTitle = '';
+      _nextEpisodeItem = null;
       _showAutoPlayOverlay = false;
     });
 
-    await _playerController?.reportStopped();
     await _playerController?.loadAndPlay(
       nextId,
       title: nextTitle,
     );
 
     if (mounted) {
+      unawaited(
+        _saveCurrentWatchHistory(
+          position: Duration.zero,
+          duration: _playerController?.currentState.duration,
+        ),
+      );
       unawaited(_loadNextEpisode());
     }
   }

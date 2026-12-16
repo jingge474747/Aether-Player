@@ -654,28 +654,94 @@ class ApiClient {
     }
   }
 
-  Future<SearchResult> search({
+  Future<ItemListResponse> getRecentlyPlayedItems({
     required String serverUrl,
     required String token,
     required String userId,
-    required String term,
-    int limit = 20,
+    int limit = 25,
   }) async {
     final base = normalizeServerUrl(serverUrl);
     setActiveSession(serverUrl: base, token: token);
     try {
       final response = await _dio.get(
-        '$base/Search/Hints',
+        '$base/Users/${Uri.encodeComponent(userId)}/Items',
         queryParameters: {
-          'UserId': userId,
-          'SearchTerm': term,
+          'Recursive': true,
+          'Filters': 'IsPlayed',
+          'IncludeItemTypes': 'Movie,Episode,Video',
+          'SortBy': 'DatePlayed',
+          'SortOrder': 'Descending',
           'Limit': limit,
+          'Fields':
+              'Overview,Genres,People,ProviderIds,UserData,MediaStreams,PrimaryImageAspectRatio',
         },
         options: Options(headers: _headers(token: token)),
       );
-      return SearchResult.fromJson(response.data as Map<String, dynamic>);
+      return ItemListResponse.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
-      throw Exception('Search failed: ${_formatDioError(e)}');
+      throw Exception(
+        'Failed to get recently played items: ${_formatDioError(e)}',
+      );
+    }
+  }
+
+  Future<SearchResult> search({
+    required String serverUrl,
+    required String token,
+    required String userId,
+    required String term,
+    int limit = 30,
+  }) async {
+    final base = normalizeServerUrl(serverUrl);
+    setActiveSession(serverUrl: base, token: token);
+
+    // Emby 4.8+ 已弃用/移除了旧版 /Search/Hints 接口（或返回整型 Id 导致解析异常），
+    // 标准通用搜索接口为 /Users/{userId}/Items?SearchTerm=...&Recursive=true。
+    // 主路径失败时再自动降级尝试旧版 /Search/Hints，最大程度兼容各版本 Emby / Jellyfin。
+    try {
+      final response = await _dio.get(
+        '$base/Users/${Uri.encodeComponent(userId)}/Items',
+        queryParameters: {
+          'SearchTerm': term,
+          'Recursive': true,
+          'IncludeItemTypes':
+              'Movie,Series,Episode,BoxSet,Video,MusicAlbum,Audio',
+          'Limit': limit,
+          'Fields':
+              'Overview,Genres,UserData,PrimaryImageAspectRatio,MediaStreams',
+          'EnableImageTypes': 'Primary,Backdrop,Thumb',
+        },
+        options: Options(headers: _headers(token: token)),
+      );
+      final listResp = ItemListResponse.fromJson(
+        Map<String, dynamic>.from(response.data as Map),
+      );
+      return SearchResult(
+        searchHints: listResp.items.map(SearchHint.fromMediaItem).toList(),
+        totalRecordCount: listResp.totalRecordCount,
+      );
+    } catch (primaryError) {
+      try {
+        final fallback = await _dio.get(
+          '$base/Search/Hints',
+          queryParameters: {
+            'UserId': userId,
+            'SearchTerm': term,
+            'Limit': limit,
+          },
+          options: Options(headers: _headers(token: token)),
+        );
+        return SearchResult.fromJson(
+          Map<String, dynamic>.from(fallback.data as Map),
+        );
+      } on DioException catch (e) {
+        throw Exception('Search failed: ${_formatDioError(e)}');
+      } catch (_) {
+        if (primaryError is DioException) {
+          throw Exception('Search failed: ${_formatDioError(primaryError)}');
+        }
+        rethrow;
+      }
     }
   }
 

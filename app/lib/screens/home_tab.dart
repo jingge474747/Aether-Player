@@ -19,6 +19,7 @@ import '../widgets/scroll_arrows.dart';
 import '../widgets/aether_page_route.dart';
 import 'phone_library_screen.dart';
 import 'server_selection_screen.dart';
+import 'watch_history_screen.dart';
 
 class HomeTab extends ConsumerStatefulWidget {
   const HomeTab({super.key});
@@ -330,6 +331,25 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                   ),
                 ),
               ),
+
+            // ── 历史观看（支持一键快速跳转续播 + 查看全部） ──
+            SliverToBoxAdapter(
+              child: _WatchHistoryRow(
+                items: homeState.watchHistory,
+                serverUrl: activeServerUrl,
+                token: token,
+                onPlayTap: (item) => _playItemAndRefresh(context, item),
+                onDetailTap: (item) => _openItemAndRefresh(context, item),
+                onSeeAll: () {
+                  Navigator.of(context).push(
+                    AetherPageRoute(
+                      page: const WatchHistoryPage(),
+                      type: AetherTransitionType.slideFromRight,
+                    ),
+                  );
+                },
+              ),
+            ),
 
             // ── Continue Watching ──
             if (homeState.resumeItems.isNotEmpty)
@@ -925,12 +945,13 @@ class _SearchDialogState extends ConsumerState<_SearchDialog> {
 
     try {
       final auth = ref.read(authProvider).authResult;
-      final serverUrl = await ref.read(storageServiceProvider).getServerUrl();
-      if (auth == null || serverUrl == null) {
-        throw Exception('missing auth context');
+      final serverUrl = (auth?.serverUrl.isNotEmpty == true)
+          ? auth!.serverUrl
+          : await ref.read(storageServiceProvider).getServerUrl();
+      if (auth == null || serverUrl == null || serverUrl.isEmpty) {
+        throw Exception('未检测到有效登录会话，请重新登录服务器');
       }
 
-      // 结果缩略图经本地代理获取，需要这两个值构造转发头
       _serverUrl = serverUrl;
       _token = auth.token;
 
@@ -950,25 +971,17 @@ class _SearchDialogState extends ConsumerState<_SearchDialog> {
     } catch (e) {
       debugPrint('[search] failed: $e');
       if (!mounted || seq != _requestSeq) return;
+      final detail = e.toString().replaceFirst('Exception: ', '');
       setState(() {
         _searching = false;
         _results = const [];
-        // 面向用户的可读文案，技术细节只进日志
-        _error = '搜索失败，请检查网络后重试';
+        _error = '搜索失败：$detail';
       });
     }
   }
 
   void _openResult(SearchHint hint) {
-    final item = MediaItem(
-      id: hint.id,
-      name: hint.name,
-      type: hint.type,
-      overview: hint.overview,
-      communityRating: hint.communityRating,
-      productionYear: hint.productionYear,
-      primaryImageTag: hint.primaryImageTag,
-    );
+    final item = hint.toMediaItem();
 
     // 先捕获 Navigator：pop 之后 context 即失效，不能再用于 push
     final navigator = Navigator.of(context);
@@ -1060,7 +1073,15 @@ class _SearchDialogState extends ConsumerState<_SearchDialog> {
     }
 
     if (_error != null) {
-      return _buildMessage(Icons.error_outline, _error!);
+      return _buildMessage(
+        Icons.error_outline,
+        _error!,
+        actionLabel: '重试',
+        onAction: () {
+          final term = _query.trim();
+          if (term.isNotEmpty) _performSearch(term);
+        },
+      );
     }
 
     if (_query.trim().isEmpty) {
@@ -1089,7 +1110,12 @@ class _SearchDialogState extends ConsumerState<_SearchDialog> {
     );
   }
 
-  Widget _buildMessage(IconData icon, String text) {
+  Widget _buildMessage(
+    IconData icon,
+    String text, {
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -1101,9 +1127,413 @@ class _SearchDialogState extends ConsumerState<_SearchDialog> {
             Text(
               text,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: AppColors.textTertiary, fontSize: 14),
+              style: const TextStyle(color: AppColors.textTertiary, fontSize: 13),
             ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 14),
+              TextButton.icon(
+                onPressed: onAction,
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: Text(actionLabel),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.celestialCyan,
+                ),
+              ),
+            ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════
+//  _WatchHistoryRow — 首页历史观看快捷栏（16:9 横卡，点击直达续播）
+// ══════════════════════════════════════════════════
+class _WatchHistoryRow extends StatefulWidget {
+  final List<MediaItem> items;
+  final String serverUrl;
+  final String? token;
+  final ValueChanged<MediaItem> onPlayTap;
+  final ValueChanged<MediaItem> onDetailTap;
+  final VoidCallback onSeeAll;
+
+  const _WatchHistoryRow({
+    required this.items,
+    required this.serverUrl,
+    this.token,
+    required this.onPlayTap,
+    required this.onDetailTap,
+    required this.onSeeAll,
+  });
+
+  @override
+  State<_WatchHistoryRow> createState() => _WatchHistoryRowState();
+}
+
+class _WatchHistoryRowState extends State<_WatchHistoryRow> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pad = AetherBreakpoints.pagePadding(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(pad, 24, pad, 14),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.history_rounded,
+                size: 20,
+                color: AppColors.loneOrange,
+              ),
+              const SizedBox(width: 10),
+              GestureDetector(
+                onTap: widget.onSeeAll,
+                child: const Text(
+                  '历史观看',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: widget.onSeeAll,
+                  child: const _SeeAllButton(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (widget.items.isEmpty)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: pad),
+            child: AetherCard.simple(
+              borderRadius: 10,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              onTap: widget.onSeeAll,
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.history_toggle_off_rounded,
+                    size: 18,
+                    color: AppColors.textTertiary,
+                  ),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '暂无历史观看记录，播放影片后将自动记录在这里以便一键续播',
+                      style: TextStyle(
+                        color: AppColors.textTertiary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          SizedBox(
+            height: 176,
+            child: ScrollArrows(
+              scrollController: _scrollController,
+              child: ListView.separated(
+                controller: _scrollController,
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.symmetric(horizontal: pad),
+                itemCount: widget.items.length.clamp(0, 15),
+                separatorBuilder: (_, __) => const SizedBox(width: 12),
+                itemBuilder: (context, index) {
+                  final item = widget.items[index];
+                  return _WatchHistoryCard(
+                    item: item,
+                    serverUrl: widget.serverUrl,
+                    token: widget.token,
+                    onPlayTap: () => widget.onPlayTap(item),
+                    onDetailTap: () => widget.onDetailTap(item),
+                  );
+                },
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _WatchHistoryCard extends StatefulWidget {
+  final MediaItem item;
+  final String serverUrl;
+  final String? token;
+  final VoidCallback onPlayTap;
+  final VoidCallback onDetailTap;
+
+  const _WatchHistoryCard({
+    required this.item,
+    required this.serverUrl,
+    this.token,
+    required this.onPlayTap,
+    required this.onDetailTap,
+  });
+
+  @override
+  State<_WatchHistoryCard> createState() => _WatchHistoryCardState();
+}
+
+class _WatchHistoryCardState extends State<_WatchHistoryCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final ud = item.userData;
+    final progress = item.effectiveProgress;
+    final thumbUrl = ApiClient.heroImageUrl(
+      item,
+      serverUrl: widget.serverUrl,
+      token: widget.token,
+      maxWidth: 440,
+    );
+    final statusText = formatWatchStatus(item);
+    final timeAgo = formatRelativePlayedTime(ud?.lastPlayedDate);
+
+    return SizedBox(
+      width: 224,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: widget.onPlayTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            decoration: BoxDecoration(
+              color: AppColors.lonePanel,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: _hovered
+                    ? AppColors.loneOrange.withValues(alpha: 0.6)
+                    : AppColors.loneHairline,
+                width: 1,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // ── 16:9 画面缩略图 + 播放浮层 + 进度条 ──
+                SizedBox(
+                  height: 118,
+                  width: double.infinity,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Container(
+                        color: AppColors.stardust,
+                        child: thumbUrl.isNotEmpty
+                            ? Image.network(
+                                thumbUrl,
+                                fit: BoxFit.cover,
+                                headers: ApiClient.sanitizeImageHeaders(),
+                                errorBuilder: (_, __, ___) => const Center(
+                                  child: Icon(
+                                    Icons.movie_outlined,
+                                    color: AppColors.textTertiary,
+                                    size: 30,
+                                  ),
+                                ),
+                              )
+                            : const Center(
+                                child: Icon(
+                                  Icons.movie_outlined,
+                                  color: AppColors.textTertiary,
+                                  size: 30,
+                                ),
+                              ),
+                      ),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Color(0x33000000),
+                              Colors.transparent,
+                              Color(0xCC0A0E14),
+                            ],
+                            stops: [0.0, 0.45, 1.0],
+                          ),
+                        ),
+                      ),
+                      // 中央悬停播放图标
+                      AnimatedOpacity(
+                        opacity: _hovered ? 1.0 : 0.72,
+                        duration: const Duration(milliseconds: 160),
+                        child: Center(
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: _hovered
+                                  ? AppColors.loneOrange
+                                  : Colors.black.withValues(alpha: 0.55),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.3),
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.play_arrow_rounded,
+                              color:
+                                  _hovered ? AppColors.deepVoid : Colors.white,
+                              size: 22,
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 左下角观看进度标签
+                      if (statusText.isNotEmpty)
+                        Positioned(
+                          left: 8,
+                          bottom: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              statusText,
+                              style: TextStyle(
+                                color: (ud?.played ?? false)
+                                    ? AppColors.auroraGreen
+                                    : AppColors.loneIvory,
+                                fontSize: 10,
+                                fontFamily: 'DM Mono',
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ),
+                      // 右上角「详情」小按钮，方便直接进详情页选集/换源
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Tooltip(
+                          message: '查看详情',
+                          child: GestureDetector(
+                            onTap: widget.onDetailTap,
+                            child: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.6),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Icon(
+                                Icons.info_outline_rounded,
+                                size: 15,
+                                color: Colors.white70,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 底部播放进度条
+                      if (progress > 0 || (ud?.played ?? false))
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: LinearProgressIndicator(
+                            value: (ud?.played ?? false) ? 1.0 : progress,
+                            minHeight: 3,
+                            backgroundColor: Colors.white24,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              (ud?.played ?? false)
+                                  ? AppColors.auroraGreen
+                                  : AppColors.loneOrange,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+
+                // ── 底部标题 + 相对时间 ──
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.isEpisode &&
+                                      item.name.isNotEmpty &&
+                                      item.name != item.displayTitle
+                                  ? item.name
+                                  : (item.productionYear > 0
+                                      ? '${item.productionYear}'
+                                      : '点击快速续播'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppColors.textTertiary,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ),
+                          if (timeAgo.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              timeAgo,
+                              style: const TextStyle(
+                                color: AppColors.textTertiary,
+                                fontSize: 10,
+                                fontFamily: 'DM Mono',
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

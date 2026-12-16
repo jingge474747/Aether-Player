@@ -67,6 +67,7 @@ Future<void> playOrOpenMediaItem(BuildContext context, MediaItem item) {
         startAtMs: startAtMs,
         seriesId: item.seriesId.isNotEmpty ? item.seriesId : null,
         seasonId: item.seasonId.isNotEmpty ? item.seasonId : null,
+        item: item,
       ),
     ),
   );

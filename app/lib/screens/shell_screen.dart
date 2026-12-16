@@ -9,12 +9,12 @@ import '../theme/app_colors.dart';
 import '../widgets/aether_page_route.dart';
 import '../widgets/orbital_chrome.dart';
 import '../widgets/noise_texture.dart';
-import '../widgets/search_overlay.dart';
 import '../widgets/server_switcher.dart';
 import 'home_tab.dart';
 import 'phone_library_screen.dart';
 import 'settings_tab.dart';
 import 'tv_home_screen.dart';
+import 'watch_history_screen.dart';
 
 class ShellScreen extends ConsumerStatefulWidget {
   const ShellScreen({super.key});
@@ -35,6 +35,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
   static const _tabs = [
     HomeTab(),
     PhoneLibraryScreen(),
+    WatchHistoryPage(),
     SettingsTab(),
   ];
 
@@ -56,15 +57,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
     final isCompact = MediaQuery.sizeOf(context).width < 720;
 
     Future<void> openSearch() async {
-      String? submitted;
-      await SearchOverlay.show(
-        context,
-        onSubmitted: (query) => submitted = query,
-      );
-      final query = submitted;
-      if (query != null && context.mounted) {
-        await showSearchDialog(context, initialQuery: query);
-      }
+      await showSearchDialog(context);
     }
 
     Widget buildKeyboardShortcuts(Widget child) {
@@ -95,14 +88,14 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
           bottomNavigationBar: NavigationBar(
             backgroundColor: AppColors.lonePanel,
             indicatorColor: AppColors.loneOrange.withValues(alpha: 0.22),
-            selectedIndex: _selectedIndex == 2 ? 3 : _selectedIndex.clamp(0, 1),
+            selectedIndex: _selectedIndex == 3 ? 3 : _selectedIndex.clamp(0, 1),
             onDestinationSelected: (i) {
               if (i == 2) {
                 openSearch();
               } else if (i == 3) {
                 setState(() {
                   _selectedLibrary = null;
-                  _selectedIndex = 2;
+                  _selectedIndex = 3;
                 });
               } else {
                 setState(() {
@@ -195,7 +188,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen> {
                     },
                     onOpenSettings: () => setState(() {
                       _selectedLibrary = null;
-                      _selectedIndex = 2;
+                      _selectedIndex = 3;
                     }),
                     onSearch: openSearch,
                     onTvMode: () {
@@ -342,6 +335,16 @@ class _OrbitalSidebar extends ConsumerWidget {
                 _PrimaryNavItem(
                   collapsed: collapsed,
                   indexCode: '03',
+                  icon: Icons.history_rounded,
+                  activeIcon: Icons.history_rounded,
+                  label: '历史观看',
+                  isActive: selectedIndex == 2 && selectedLibraryId == null,
+                  onTap: () => onTabSelected(2),
+                ),
+                const SizedBox(height: 4),
+                _PrimaryNavItem(
+                  collapsed: collapsed,
+                  indexCode: '04',
                   icon: Icons.folder_outlined,
                   activeIcon: Icons.folder_rounded,
                   label: '全部媒体库',
@@ -351,7 +354,7 @@ class _OrbitalSidebar extends ConsumerWidget {
                 const SizedBox(height: 4),
                 _PrimaryNavItem(
                   collapsed: collapsed,
-                  indexCode: '04',
+                  indexCode: '05',
                   icon: Icons.connected_tv_outlined,
                   activeIcon: Icons.connected_tv_rounded,
                   label: 'TV 大屏模式',

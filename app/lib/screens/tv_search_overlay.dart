@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/app_colors.dart';
-import '../models/media_models.dart' show MediaItem, SearchHint;
+import '../models/media_models.dart' show SearchHint;
 import '../providers/auth_provider.dart';
 import '../services/api_client.dart';
 import '../utils/media_navigation.dart';
@@ -91,10 +91,14 @@ class _TvSearchOverlayState extends ConsumerState<TvSearchOverlay> {
     final authResult = ref.read(authProvider).authResult;
     final token = authResult?.token;
     final userId = authResult?.user.id;
-    final serverUrl = await ref.read(storageServiceProvider).getServerUrl();
-    if (token == null || serverUrl == null || userId == null) return;
+    final serverUrl = (authResult?.serverUrl.isNotEmpty == true)
+        ? authResult!.serverUrl
+        : await ref.read(storageServiceProvider).getServerUrl();
+    if (token == null || serverUrl == null || serverUrl.isEmpty || userId == null) {
+      if (mounted) setState(() => _isSearching = false);
+      return;
+    }
 
-    // 结果海报经本地代理加载，需要这两个值构造转发头
     _embyServerUrl = serverUrl;
     _token = token;
 
@@ -248,15 +252,7 @@ class _TvSearchOverlayState extends ConsumerState<TvSearchOverlay> {
   }
 
   void _openSearchResult(SearchHint hint) {
-    final item = MediaItem(
-      id: hint.id,
-      name: hint.name,
-      type: hint.type,
-      overview: hint.overview,
-      communityRating: hint.communityRating,
-      productionYear: hint.productionYear,
-      primaryImageTag: hint.primaryImageTag,
-    );
+    final item = hint.toMediaItem();
     final navigator = Navigator.of(context);
     navigator.pop();
     navigator.push(
@@ -269,12 +265,19 @@ class _TvSearchOverlayState extends ConsumerState<TvSearchOverlay> {
 
   Widget _buildResultCard(SearchHint item) {
     final imageUrl = item.hasImage
-        ? ApiClient.directImageUrl(
-            item.id,
-            serverUrl: _embyServerUrl,
-            token: _token,
-            maxWidth: 300,
-          )
+        ? (item.mediaItem != null
+            ? ApiClient.posterImageUrl(
+                item.mediaItem!,
+                serverUrl: _embyServerUrl,
+                token: _token,
+                maxWidth: 300,
+              )
+            : ApiClient.directImageUrl(
+                item.id,
+                serverUrl: _embyServerUrl,
+                token: _token,
+                maxWidth: 300,
+              ))
         : null;
 
     return Focus(

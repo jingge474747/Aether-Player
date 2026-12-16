@@ -1,5 +1,6 @@
 import 'package:aether/models/media_models.dart';
 import 'package:aether/services/api_client.dart';
+import 'package:aether/services/watch_history_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 MediaItem _item({
@@ -206,6 +207,88 @@ void main() {
       final poster = ApiClient.posterImageUrl(strmEpisode);
       expect(Uri.parse(hero).path, '/Items/ser-1/Images/Backdrop');
       expect(Uri.parse(poster).path, '/Items/ser-1/Images/Primary');
+    });
+
+    test('SearchResult 与 SearchHint 兼容整型 Id / ItemId 与完整 MediaItem 保留', () {
+      final result = SearchResult.fromJson({
+        'SearchHints': [
+          {
+            'ItemId': 12345,
+            'Name': '星际穿越',
+            'Type': 'Movie',
+            'ProductionYear': 2014.0,
+            'ImageTags': {'Primary': 'img-tag'},
+          },
+          'invalid-entry',
+        ],
+        'TotalRecordCount': 1,
+      });
+      expect(result.searchHints, hasLength(1));
+      expect(result.searchHints.first.id, '12345');
+      expect(result.searchHints.first.productionYear, 2014);
+      expect(result.searchHints.first.hasImage, isTrue);
+
+      final ep = MediaItem(
+        id: 'ep-9',
+        name: '第 9 集',
+        type: 'Episode',
+        seriesName: '绝命毒师',
+        seriesId: 's-1',
+        seasonId: 'sea-1',
+        parentIndexNumber: 1,
+        indexNumber: 9,
+      );
+      final hint = SearchHint.fromMediaItem(ep);
+      expect(hint.name, '绝命毒师 - S01E09');
+      expect(hint.toMediaItem().seriesId, 's-1');
+    });
+
+    test('WatchHistoryService 合并本地/续播/已看记录并按观看时间倒序去重', () {
+      final t1 = DateTime.utc(2026, 12, 10, 10, 0);
+      final t2 = DateTime.utc(2026, 12, 15, 12, 0);
+      final t3 = DateTime.utc(2026, 12, 16, 18, 0);
+
+      final localOld = MediaItem(
+        id: 'm1',
+        name: '老片',
+        type: 'Movie',
+        userData: UserData(playbackPositionTicks: 500000000, lastPlayedDate: t1),
+      );
+      final localNew = MediaItem(
+        id: 'm2',
+        name: '刚点开',
+        type: 'Movie',
+        userData: UserData(playbackPositionTicks: 100000000, lastPlayedDate: t3),
+      );
+      final serverM1 = MediaItem(
+        id: 'm1',
+        name: '老片',
+        type: 'Movie',
+        primaryImageTag: 'poster-1',
+        userData: UserData(played: true, lastPlayedDate: t2),
+      );
+
+      final merged = WatchHistoryService.mergeHistory(
+        localHistory: [localNew, localOld],
+        resumeItems: const [],
+        playedItems: [serverM1],
+      );
+      expect(merged.map((e) => e.id).toList(), ['m2', 'm1']);
+      expect(merged[1].primaryImageTag, 'poster-1');
+      expect(merged[1].userData?.played, isTrue);
+
+      final entry = WatchHistoryEntry.fromMediaItem(
+        serverM1,
+        positionTicks: 300000000,
+        durationTicks: 1000000000,
+        played: false,
+        lastPlayedAt: t3,
+      );
+      final restored = WatchHistoryEntry.fromJson(entry.toJson());
+      expect(restored, isNotNull);
+      expect(restored!.id, 'm1');
+      expect(restored.positionTicks, 300000000);
+      expect(restored.toMediaItem().effectiveProgress, closeTo(0.3, 0.001));
     });
   });
 }

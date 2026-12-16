@@ -2,7 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/media_models.dart';
 import '../services/api_client.dart';
+import '../services/watch_history_service.dart';
 import '../providers/auth_provider.dart';
+
+final watchHistoryServiceProvider = Provider<WatchHistoryService>(
+  (ref) => WatchHistoryService(),
+);
 
 final homeProvider = StateNotifierProvider<HomeNotifier, HomeState>((ref) {
   return HomeNotifier(ref);
@@ -10,6 +15,7 @@ final homeProvider = StateNotifierProvider<HomeNotifier, HomeState>((ref) {
 
 class HomeState {
   final List<MediaItem> resumeItems;
+  final List<MediaItem> watchHistory;
   final List<MediaFolder> libraries;
   final Map<String, List<MediaItem>> libraryItems;
 
@@ -25,6 +31,7 @@ class HomeState {
 
   HomeState({
     this.resumeItems = const [],
+    this.watchHistory = const [],
     this.libraries = const [],
     this.libraryItems = const {},
     this.libraryCounts = const {},
@@ -34,6 +41,7 @@ class HomeState {
 
   HomeState copyWith({
     List<MediaItem>? resumeItems,
+    List<MediaItem>? watchHistory,
     List<MediaFolder>? libraries,
     Map<String, List<MediaItem>>? libraryItems,
     Map<String, int>? libraryCounts,
@@ -43,6 +51,7 @@ class HomeState {
   }) {
     return HomeState(
       resumeItems: resumeItems ?? this.resumeItems,
+      watchHistory: watchHistory ?? this.watchHistory,
       libraries: libraries ?? this.libraries,
       libraryItems: libraryItems ?? this.libraryItems,
       libraryCounts: libraryCounts ?? this.libraryCounts,
@@ -60,24 +69,32 @@ class HomeNotifier extends StateNotifier<HomeState> {
   HomeNotifier(this._ref) : super(HomeState());
 
   ApiClient get _api => _ref.read(apiClientProvider);
+  WatchHistoryService get _historyService =>
+      _ref.read(watchHistoryServiceProvider);
 
   void reset() {
     state = HomeState();
+  }
+
+  Future<String?> _resolveServerUrl() async {
+    final auth = _ref.read(authProvider).authResult;
+    if (auth != null && auth.serverUrl.isNotEmpty) {
+      return auth.serverUrl;
+    }
+    return _ref.read(storageServiceProvider).getServerUrl();
   }
 
   Future<void> loadAll() async {
     final auth = _ref.read(authProvider).authResult;
     if (auth == null) return;
 
-    final serverUrl = auth.serverUrl.isNotEmpty
-        ? auth.serverUrl
-        : await _ref.read(storageServiceProvider).getServerUrl();
+    final serverUrl = await _resolveServerUrl();
     if (serverUrl == null || serverUrl.isEmpty) return;
 
     state = state.copyWith(isLoading: true, clearError: true);
 
     try {
-      // Load resume items and libraries in parallel
+      // Load resume items, libraries, recently played, and local history in parallel
       final results = await Future.wait([
         _api.getResumeItems(
           serverUrl: serverUrl,
@@ -90,13 +107,37 @@ class HomeNotifier extends StateNotifier<HomeState> {
           token: auth.token,
           userId: auth.user.id,
         ),
+        _api
+            .getRecentlyPlayedItems(
+              serverUrl: serverUrl,
+              token: auth.token,
+              userId: auth.user.id,
+              limit: 25,
+            )
+            .catchError((Object e) {
+              debugPrint('[home] recently played skipped: $e');
+              return ItemListResponse(items: const [], totalRecordCount: 0);
+            }),
+        _historyService.loadHistory(
+          serverUrl: serverUrl,
+          userId: auth.user.id,
+        ),
       ]);
 
       final resumeResult = results[0] as ItemListResponse;
       final views = results[1] as List<MediaFolder>;
+      final playedResult = results[2] as ItemListResponse;
+      final localHistory = results[3] as List<MediaItem>;
+
+      final mergedHistory = WatchHistoryService.mergeHistory(
+        localHistory: localHistory,
+        resumeItems: resumeResult.items,
+        playedItems: playedResult.items,
+      );
 
       state = state.copyWith(
         resumeItems: resumeResult.items,
+        watchHistory: mergedHistory,
         libraries: views,
         libraryItems: const {},
         libraryCounts: const {},
@@ -112,6 +153,90 @@ class HomeNotifier extends StateNotifier<HomeState> {
     } catch (e) {
       state = state.copyWith(isLoading: false, error: e.toString());
     }
+  }
+
+  /// 轻量刷新「继续观看」与「历史观看」（从播放器返回或删除记录时调用，不重置整个首页）
+  Future<void> refreshWatchHistory() async {
+    final auth = _ref.read(authProvider).authResult;
+    if (auth == null) return;
+    final serverUrl = await _resolveServerUrl();
+    if (serverUrl == null || serverUrl.isEmpty) return;
+
+    final results = await Future.wait([
+      _api
+          .getResumeItems(
+            serverUrl: serverUrl,
+            token: auth.token,
+            userId: auth.user.id,
+            limit: _libraryLimit,
+          )
+          .catchError((_) => ItemListResponse(
+                items: state.resumeItems,
+                totalRecordCount: state.resumeItems.length,
+              )),
+      _api
+          .getRecentlyPlayedItems(
+            serverUrl: serverUrl,
+            token: auth.token,
+            userId: auth.user.id,
+            limit: 25,
+          )
+          .catchError(
+            (_) => ItemListResponse(items: const [], totalRecordCount: 0),
+          ),
+      _historyService.loadHistory(
+        serverUrl: serverUrl,
+        userId: auth.user.id,
+      ),
+    ]);
+
+    final resumeResult = results[0] as ItemListResponse;
+    final playedResult = results[1] as ItemListResponse;
+    final localHistory = results[2] as List<MediaItem>;
+
+    final mergedHistory = WatchHistoryService.mergeHistory(
+      localHistory: localHistory,
+      resumeItems: resumeResult.items,
+      playedItems: playedResult.items,
+    );
+
+    if (!mounted) return;
+    state = state.copyWith(
+      resumeItems: resumeResult.items,
+      watchHistory: mergedHistory,
+    );
+  }
+
+  /// 移除单条本地历史记录并即时更新界面
+  Future<void> removeWatchHistoryItem(String itemId) async {
+    final auth = _ref.read(authProvider).authResult;
+    if (auth == null) return;
+    final serverUrl = await _resolveServerUrl();
+    if (serverUrl == null || serverUrl.isEmpty) return;
+
+    await _historyService.removeItem(
+      serverUrl: serverUrl,
+      userId: auth.user.id,
+      itemId: itemId,
+    );
+    if (!mounted) return;
+    state = state.copyWith(
+      watchHistory: state.watchHistory.where((i) => i.id != itemId).toList(),
+    );
+  }
+
+  /// 清空本机保存的观看历史，并保留 Emby 服务器同步的记录
+  Future<void> clearLocalWatchHistory() async {
+    final auth = _ref.read(authProvider).authResult;
+    if (auth == null) return;
+    final serverUrl = await _resolveServerUrl();
+    if (serverUrl == null || serverUrl.isEmpty) return;
+
+    await _historyService.clearHistory(
+      serverUrl: serverUrl,
+      userId: auth.user.id,
+    );
+    await refreshWatchHistory();
   }
 
   /// 并发拉取多个媒体库的条目，但只写入一次 state。

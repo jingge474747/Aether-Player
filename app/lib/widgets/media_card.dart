@@ -419,13 +419,20 @@ class SearchHintCard extends StatelessWidget {
     final headerServer = imageHeaders['X-Emby-Server'] ?? '';
     final headerToken = imageHeaders['X-Emby-Token'];
     final imageUrl = identical(imageUrlBuilder, ApiClient.imageProxyUrl)
-        ? ApiClient.directImageUrl(
-            hint.id,
-            serverUrl: headerServer,
-            token: headerToken,
-            type: 'Primary',
-            maxWidth: 200,
-          )
+        ? (hint.mediaItem != null
+            ? ApiClient.posterImageUrl(
+                hint.mediaItem!,
+                serverUrl: headerServer.isNotEmpty ? headerServer : null,
+                token: headerToken,
+                maxWidth: 200,
+              )
+            : ApiClient.directImageUrl(
+                hint.id,
+                serverUrl: headerServer,
+                token: headerToken,
+                type: 'Primary',
+                maxWidth: 200,
+              ))
         : imageUrlBuilder(hint.id, type: 'Primary', maxWidth: 200);
     final serverReady = imageUrl.isNotEmpty;
 
