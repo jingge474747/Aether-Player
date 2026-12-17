@@ -46,7 +46,7 @@ jobs:
   build-ios:
     name: Build iOS (IPA)
     needs: flutter-check
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
